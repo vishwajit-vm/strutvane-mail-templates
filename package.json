@@ -1,0 +1,171 @@
+{
+  "name": "@strutvane/mail-templates",
+  "version": "0.0.0",
+  "description": "Editable, per-tenant transactional mail templates for Strutvane apps, like spatie/laravel-database-mail-templates: code defaults per mailable, per-team overrides per locale, versions with publish and rollback, a logic-less template language, an allowlist HTML sanitiser, preview and send-test.",
+  "keywords": [
+    "strutvane",
+    "mail",
+    "email",
+    "templates",
+    "transactional",
+    "multi-tenant",
+    "laravel-database-mail-templates"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-mail-templates#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-mail-templates/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-mail-templates.git"
+  },
+  "license": "MIT",
+  "author": "Vishwajit Mall",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@electric-sql/pglite": "0.5.16",
+    "@strutvane/framework": "0.5.8",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "fast-check": "4.10.2",
+    "parse5": "8.1.1",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "strutvane": {
+    "manifestVersion": 1,
+    "id": "mail-templates",
+    "displayName": "Mail templates",
+    "description": "Transactional mails each team can reword per language, with versions, preview and a test send",
+    "category": "content",
+    "tags": [
+      "mail",
+      "email",
+      "templates"
+    ],
+    "kind": "package",
+    "docs": "https://github.com/vishwajit-vm/strutvane-mail-templates#readme",
+    "framework": "^0.5.0",
+    "compat": "^0.5.0",
+    "installer": "./dist/installer.mjs",
+    "installs": {
+      "config": [
+        "config/mail-templates.ts"
+      ],
+      "env": [],
+      "migrations": [
+        "create_mail_templates_tables"
+      ],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates/history"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates/history/{id}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates/{key}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates/{key}/{locale}/versions"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_mail-templates/{key}/{locale}/versions"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_mail-templates/{key}/{locale}/versions/{version}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_mail-templates/{key}/{locale}/publish"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_mail-templates/{key}/{locale}/unpublish"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_mail-templates/{key}/{locale}/preview"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_mail-templates/{key}/{locale}/test"
+        }
+      ],
+      "providers": [
+        "@strutvane/mail-templates/provider"
+      ]
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}
