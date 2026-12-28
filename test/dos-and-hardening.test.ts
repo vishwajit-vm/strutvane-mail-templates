@@ -187,7 +187,7 @@ describe('the sanitiser stays linear', () => {
     expect(result?.removed).toEqual([`elements nested deeper than ${MAX_NESTING}`])
     expect(sanitizeHtml('<p>x</p></p>')).toEqual({ html: '<p>x</p>', removed: [] })
     // Too deep is refused at save time; stray closing tags cost O(1) each at send time.
-    expect(codes(`{{#items}}${'<b>'.repeat(300)}${'</i>'.repeat(300)}{{/items}}`)).toContain(
+    expect(codes(`{{#items}}${'<b>'.repeat(300)}${'</i>'.repeat(30)}{{/items}}`)).toContain(
       'unsafe_html',
     )
   })

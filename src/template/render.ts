@@ -14,6 +14,8 @@
  * @module
  */
 import { escapeHtml } from '@strutvane/framework'
+import { sanitizeHtml } from '../html/sanitize.ts'
+import { stripInvisible } from '../invisible.ts'
 import type {
   CheckedData,
   CheckedValue,
@@ -60,6 +62,12 @@ export interface RenderOptions {
   readonly allBranches?: boolean
   /** The mail's shared budget (default: a fresh one for this part alone). */
   readonly budget?: RenderBudget
+  /**
+   * Offsets of the variable tags that stand inside a URL attribute after its start: their values
+   * are percent-encoded, so a value can add a path segment or a query value but never change the
+   * URL's structure (`?bcc=` in a `mailto:`, a `?` or `#` in a path).
+   */
+  readonly encode?: ReadonlySet<number>
 }
 
 /**
@@ -89,9 +97,13 @@ export function renderBudget(steps: number = MAX_RENDER_STEPS): RenderBudget {
   return { remaining: steps }
 }
 
+/** Output characters per budget step: writing output costs work too, not only visiting nodes. */
+export const CHARS_PER_STEP = 64
+
 /**
  * The most steps rendering `nodes` can take with lists of up to `maxListItems` items (the same
- * count {@link renderNodes} takes from its budget). Names resolve like the check does.
+ * count {@link renderNodes} takes from its budget for the template's own text; values add their
+ * own). Names resolve like the check does.
  *
  * @example
  * estimateSteps(nodes, variables, 200) // compare with MAX_RENDER_STEPS
@@ -100,6 +112,35 @@ export function estimateSteps(
   nodes: readonly TemplateNode[],
   variables: Variables,
   maxListItems: number,
+): number {
+  return estimate(nodes, variables, maxListItems, (node) =>
+    node.kind === 'text' ? 1 + Math.floor(node.value.length / CHARS_PER_STEP) : 1,
+  )
+}
+
+/**
+ * The most UTF-8 bytes of the template's own text a render can write with lists of up to
+ * `maxListItems` items (values come on top). A template over `maxRenderedBytes` here would fail
+ * every send with a full list, so it is refused when saved.
+ *
+ * @example
+ * estimateStaticBytes(nodes, variables, 200) // compare with maxRenderedBytes
+ */
+export function estimateStaticBytes(
+  nodes: readonly TemplateNode[],
+  variables: Variables,
+  maxListItems: number,
+): number {
+  return estimate(nodes, variables, maxListItems, (node) =>
+    node.kind === 'text' ? Buffer.byteLength(node.value, 'utf8') : 0,
+  )
+}
+
+function estimate(
+  nodes: readonly TemplateNode[],
+  variables: Variables,
+  maxListItems: number,
+  nodeCost: (node: TemplateNode) => number,
 ): number {
   const lookup = (scopes: readonly SpecScope[], name: string) => {
     for (let index = scopes.length - 1; index >= 0; index--) {
@@ -111,13 +152,14 @@ export function estimateSteps(
   const cost = (list: readonly TemplateNode[], scopes: readonly SpecScope[]): number => {
     let total = 0
     for (const node of list) {
-      total += 1
+      total += nodeCost(node)
       if (node.kind !== 'section') continue
       const spec = lookup(scopes, node.name)
       if (spec !== undefined && spec.kind === 'list' && !node.inverted)
         total +=
           maxListItems *
-          (1 + cost(node.children, [...scopes, new Map(Object.entries(spec.fields))]))
+          (nodeCost({ kind: 'comment', offset: node.offset }) +
+            cost(node.children, [...scopes, new Map(Object.entries(spec.fields))]))
       else total += cost(node.children, scopes)
     }
     return total
@@ -144,10 +186,13 @@ export function renderNodes(
 ): string {
   const chunks: string[] = []
   let bytes = 0
+  const budget = options.budget ?? renderBudget()
   const emit = (text: string): void => {
     if (text === '') return
     bytes += Buffer.byteLength(text, 'utf8')
     if (bytes > options.maxBytes) throw new RenderError('render_too_large')
+    budget.remaining -= Math.floor(text.length / CHARS_PER_STEP)
+    if (budget.remaining < 0) throw new RenderError('render_too_large')
     chunks.push(text)
   }
   // One mutable stack of scopes (pushed per list item, popped after): no copy per item.
@@ -159,7 +204,6 @@ export function renderNodes(
     }
     throw new RenderError('unknown_variable', name)
   }
-  const budget = options.budget ?? renderBudget()
   const step = (): void => {
     budget.remaining--
     if (budget.remaining < 0) throw new RenderError('render_too_large')
@@ -168,7 +212,15 @@ export function renderNodes(
     for (const node of list) {
       step()
       if (node.kind === 'text') emit(node.value)
-      else if (node.kind === 'variable') emit(valueText(lookup(node.name), node.name, options.mode))
+      else if (node.kind === 'variable')
+        emit(
+          valueText(
+            lookup(node.name),
+            node.name,
+            options.mode,
+            options.encode?.has(node.offset) === true,
+          ),
+        )
       else if (node.kind === 'section') {
         const value = lookup(node.name)
         if (value.kind === 'boolean') {
@@ -196,15 +248,29 @@ export function renderNodes(
   return chunks.join('')
 }
 
-function valueText(value: CheckedValue | ScalarValue, name: string, mode: PartMode): string {
+/**
+ * A value as text for its part. Invisible characters are removed from every value (they spoof
+ * text and are common in pasted names); a value in a URL component is percent-encoded; an `html`
+ * value (markup from code) is sanitised on its own, so it can neither add disallowed markup nor
+ * close the template's elements.
+ */
+function valueText(
+  value: CheckedValue | ScalarValue,
+  name: string,
+  mode: PartMode,
+  urlComponent: boolean,
+): string {
   switch (value.kind) {
     case 'text':
     case 'number':
-    case 'url':
-      return mode === 'html' ? escapeHtml(value.value) : value.value
+    case 'url': {
+      const plain = stripInvisible(value.value)
+      const text = urlComponent ? encodeURIComponent(plain) : plain
+      return mode === 'html' ? escapeHtml(text) : text
+    }
     case 'html':
-      if (mode !== 'html') throw new RenderError('invalid_value', name)
-      return value.value
+      if (mode !== 'html' || urlComponent) throw new RenderError('invalid_value', name)
+      return sanitizeHtml(stripInvisible(value.value)).html
     default:
       throw new RenderError('invalid_value', name)
   }

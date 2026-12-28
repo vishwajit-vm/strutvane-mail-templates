@@ -7,6 +7,12 @@
  * `/`, `?` or `#`), `mailto:`, `cid:` or `#`. A bare `https:` is not enough: the value after it
  * (`//evil.example/`) would choose the host.
  *
+ * **Values inside a link are URL components.** Every variable in an `href`/`src`, except a `url`
+ * variable that starts the value, is collected into `encode`: the renderer percent-encodes its
+ * value, so it fills a path segment or a query value but can't add a `?`, `&`, `#` or `/` that
+ * changes the link (`mailto:{{ email }}` can't grow a `?bcc=`). A whole link from data is a `url`
+ * variable at the start.
+ *
  * **Why check this, when the output is sanitised anyway?** The sanitiser keeps the output safe
  * whatever the values are; this check keeps the *template* meaningful: a value that could add an
  * attribute (`<a {{ x }}>`), or a link whose scheme a value decides (`href="{{ text }}"`), is a
@@ -46,15 +52,18 @@ interface Marked {
 type Scope = ReadonlyMap<string, VariableSpec | FieldVariable>
 
 /**
- * Check where the tags of an HTML template stand.
+ * Check where the tags of an HTML template stand. The offsets of variable tags whose values must
+ * be percent-encoded (see the module docs) are added to `encode` when it is given.
  *
  * @example
- * checkPlaceholders(source, nodes, variables) // [] or problems with positions
+ * const encode = new Set<number>()
+ * checkPlaceholders(source, nodes, variables, encode) // [] or problems with positions
  */
 export function checkPlaceholders(
   source: string,
   nodes: readonly TemplateNode[],
   variables: Variables,
+  encode?: Set<number>,
 ): TemplateProblem[] {
   const marks: Marked[] = []
   const mark = (offset: number, variable: string | undefined, kind?: string): string => {
@@ -153,9 +162,16 @@ export function checkPlaceholders(
           report(index, 'url_placeholder')
           continue
         }
-        if (URL_START.test(value)) continue
-        if (!value.startsWith(first[0]) || marks[index]?.kind !== 'url')
+        const urlAtStart = value.startsWith(first[0]) && marks[index]?.kind === 'url'
+        if (!URL_START.test(value) && !urlAtStart) {
           report(index, 'url_placeholder')
+          continue
+        }
+        for (const match of all) {
+          const at = marks[Number(match[2])]
+          if (at === undefined || (urlAtStart && match === first)) continue
+          encode?.add(at.offset)
+        }
       }
     }
   }

@@ -2,9 +2,11 @@
  * Mailables that send a template: {@link TemplatedMailable} for real mails, and
  * {@link MailTemplateTestMail} for the editor's test button.
  *
- * **Resolution happens once per mailable:** the framework calls `envelope()` and then `content()`;
+ * **Resolution happens once per send:** the framework calls `envelope()` and then `content()`;
  * both read the same resolved template and rendering (one promise), so the subject and the body
- * always come from the same version, even if a team publishes in between.
+ * always come from the same version, even if a team publishes in between. The rendering is kept
+ * for the current tenant only: the same object sent again under another tenant (a loop over
+ * teams, a reused instance) resolves that team's template afresh, never the first team's.
  *
  * **Where the framework's own templating stays out:** `content()` returns finished text and HTML
  * without `with`, so the framework sends them as they are (its `{{ }}` placeholders never run on
@@ -22,6 +24,7 @@ import {
   type MailEnvelope,
   trustedHtml,
 } from '@strutvane/framework'
+import { currentTenant } from '@strutvane/framework/database'
 import type { RenderedMail } from './compose.ts'
 import type { MailTemplateDefinition } from './definition.ts'
 import { MailTemplateService } from './service.ts'
@@ -63,7 +66,9 @@ export class TemplatedMailable<
     ? TemplateDataOf<TVariables>
     : never
   readonly options: TemplatedMailOptions
-  #rendered: Promise<RenderedMail> | undefined
+  #rendered:
+    | { readonly tenant: string | undefined; readonly mail: Promise<RenderedMail> }
+    | undefined
 
   constructor(
     definition: TDefinition,
@@ -92,19 +97,20 @@ export class TemplatedMailable<
   }
 
   /**
-   * The rendered mail (resolved and rendered once; later calls share the result).
+   * The rendered mail: resolved and rendered once per tenant; later calls under the same tenant
+   * share the result.
    *
    * @throws MailTemplatesError `mail_templates_render_failed` for data of the wrong kind
    * @example
    * (await mail.rendered()).subject
    */
   rendered(): Promise<RenderedMail> {
-    this.#rendered ??= (async () => {
-      const service = currentService()
-      const resolved = await service.resolve(this.definition, this.options.locale)
-      return service.render(this.definition, resolved, this.data)
-    })()
-    return this.#rendered
+    const tenant = currentTenant()
+    const kept = this.#rendered
+    if (kept !== undefined && kept.tenant === tenant) return kept.mail
+    const mail = currentService().renderMail(this.definition, this.options.locale, this.data)
+    this.#rendered = { tenant, mail }
+    return mail
   }
 }
 

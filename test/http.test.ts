@@ -151,9 +151,17 @@ describe('the editor flow', () => {
     expect(current.body).toMatchObject({
       data: { subject: 'V2 Ada', source: 'custom', version: 2 },
     })
-    const draft = await t.json('POST', `${BASE}/account.welcome/en/preview`, {
+    const draftBody = { subject: 'D {{ name }}', html: '<p>{{ name }}</p>' }
+    // Draft parts are editing: viewing is not enough.
+    const denied = await t.json('POST', `${BASE}/account.welcome/en/preview`, {
       actor: READER,
-      body: { subject: 'D {{ name }}', html: '<p>{{ name }}</p>' },
+      body: draftBody,
+    })
+    expect(denied.status).toBe(403)
+    expect(denied.body).toMatchObject({ code: 'mail_templates_forbidden' })
+    const draft = await t.json('POST', `${BASE}/account.welcome/en/preview`, {
+      actor: EDITOR,
+      body: draftBody,
     })
     expect(draft.body).toMatchObject({
       data: { subject: 'D Ada', html: '<p>Ada</p>', source: 'draft' },
@@ -445,10 +453,12 @@ describe('test mails', () => {
 
   it('limits test mails per user per minute', async () => {
     const t = await mailApp({ settings: { testMailsPerMinute: 2 } })
+    let n = 0
+    // A different recipient each time: only the per-user limit applies.
     const send = (who = ADMIN) =>
       t.json('POST', `${BASE}/account.welcome/en/test`, {
         actor: who,
-        body: { to: 'ada@example.com' },
+        body: { to: `ada${n++}@example.com` },
       })
     expect([(await send()).status, (await send()).status, (await send()).status]).toEqual([
       202, 202, 429,
@@ -457,6 +467,23 @@ describe('test mails', () => {
     expect((await send(TESTER)).status).toBe(202)
     t.clock.advance(60_000)
     expect((await send()).status).toBe(202)
+    expect(t.mail.sent).toHaveLength(4)
+  })
+
+  it('limits test mails per recipient across users and teams', async () => {
+    const t = await mailApp({ settings: { testMailsPerMinute: 2 } })
+    const send = (who: typeof ADMIN, to = 'ada@example.com') =>
+      t.json('POST', `${BASE}/account.welcome/en/test`, { actor: who, body: { to } })
+    expect((await send(ADMIN)).status).toBe(202)
+    expect((await send(TESTER)).status).toBe(202)
+    // A third user, same mailbox (the domain's case doesn't make it another one).
+    const other = await send(actor('6', ['reader', 'tester']), 'ada@EXAMPLE.com')
+    expect(other.status).toBe(429)
+    expect(other.body).toMatchObject({ code: 'mail_templates_rate_limited' })
+    // A refused mail counts against nobody: the user may still mail someone else.
+    expect((await send(actor('6', ['reader', 'tester']), 'bob@example.com')).status).toBe(202)
+    t.clock.advance(60_000)
+    expect((await send(ADMIN)).status).toBe(202)
     expect(t.mail.sent).toHaveLength(4)
   })
 

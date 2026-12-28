@@ -14,6 +14,7 @@
  *
  * @module
  */
+import { hasInvisible, stripInvisible } from '../invisible.ts'
 import { sanitizeStyle } from './css.ts'
 import { decodeAttribute, escapeAttribute, escapeText } from './entities.ts'
 import { type HtmlToken, type RawAttribute, tokenize } from './tokenizer.ts'
@@ -101,6 +102,23 @@ export const VOID_ELEMENTS: ReadonlySet<string> = new Set([
   'wbr',
 ])
 
+/** The prefix given to every class name (see {@link classNames}). */
+export const CLASS_PREFIX = 'mt-'
+
+/**
+ * Class names, each prefixed with {@link CLASS_PREFIX}. The rendered mail has no style sheet of
+ * its own (`<style>` is removed), so a class could only match a style of the mail client's own
+ * page (a webmail's buttons or banners); prefixed, it matches none, and still serves as a hook
+ * for an app's own wrapper. A name that already has the prefix keeps it (sanitising twice gives
+ * the same result).
+ */
+function classNames(value: string): string | undefined {
+  const names = value.split(/[ \t\n\f\r]+/).filter((name) => name !== '')
+  if (names.length === 0 || names.length > 20) return undefined
+  if (!names.every((name) => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name))) return undefined
+  return names.map((name) => (name.startsWith(CLASS_PREFIX) ? name : CLASS_PREFIX + name)).join(' ')
+}
+
 /** Attribute rules: a value check returning the value to write, or `undefined` to remove it. */
 type AttributeRule = (value: string) => string | undefined
 
@@ -108,7 +126,7 @@ const DIMENSION = /^[0-9]{1,4}%?$/
 const WHOLE = /^[0-9]{1,4}$/
 
 const GLOBAL_ATTRIBUTES: Readonly<Record<string, AttributeRule>> = Object.freeze({
-  class: (value) => (/^[A-Za-z0-9_ -]{0,200}$/.test(value) ? value : undefined),
+  class: classNames,
   title: (value) => (value.length <= 500 ? value : undefined),
   dir: (value) => (/^(?:ltr|rtl|auto)$/i.test(value) ? value.toLowerCase() : undefined),
   lang: (value) => (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3}$/.test(value) ? value : undefined),
@@ -190,9 +208,14 @@ export function sanitizeHtml(input: string): SanitizeResult {
       continue
     }
     switch (token.type) {
-      case 'text':
-        out.push(escapeText(token.raw))
+      case 'text': {
+        // Invisible characters spoof text (a right-to-left override flips a file name): removed,
+        // whether written as characters or as references, and reported.
+        const text = withoutInvisible(token.raw)
+        if (text !== token.raw) remove('invisible characters')
+        out.push(escapeText(text))
         break
+      }
       case 'comment':
         remove('comment')
         break
@@ -278,7 +301,7 @@ function handleEnd(name: string, out: string[], stack: OpenStack): void {
 /** The value to write for an attribute, or `undefined` to remove it. */
 function keepAttribute(element: string, attribute: RawAttribute): string | undefined {
   const value = decodeAttribute(attribute.value)
-  if (value === undefined) return undefined
+  if (value === undefined || hasInvisible(value)) return undefined
   if (attribute.name === 'style') {
     const result = sanitizeStyle(value)
     return result.dropped > 0 || result.style === '' ? undefined : result.style
@@ -332,6 +355,39 @@ function trimControl(value: string): string {
   while (start < end && value.charCodeAt(start) <= 0x20) start++
   while (end > start && value.charCodeAt(end - 1) <= 0x20) end--
   return value.slice(start, end)
+}
+
+/**
+ * Named references to invisible characters (HTML's names for U+200B and U+2060–U+2063; case
+ * matters). Other named references decode to visible characters or to marks scripts need.
+ */
+const INVISIBLE_NAMED: ReadonlySet<string> = new Set([
+  'ZeroWidthSpace',
+  'NegativeVeryThinSpace',
+  'NegativeThinSpace',
+  'NegativeMediumSpace',
+  'NegativeThickSpace',
+  'NoBreak',
+  'af',
+  'ApplyFunction',
+  'it',
+  'InvisibleTimes',
+  'ic',
+  'InvisibleComma',
+])
+
+/** A well-formed character reference (the only kind {@link escapeText} keeps as a reference). */
+const REFERENCE = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g
+
+/** Text without invisible characters, as characters or as references to them. */
+function withoutInvisible(raw: string): string {
+  const stripped = stripInvisible(raw)
+  if (!stripped.includes('&')) return stripped
+  return stripped.replace(REFERENCE, (reference, decimal, hex, name) => {
+    if (typeof name === 'string') return INVISIBLE_NAMED.has(name) ? '' : reference
+    const code = typeof hex === 'string' ? Number.parseInt(hex, 16) : Number(decimal)
+    return code <= 0x10ffff && hasInvisible(String.fromCodePoint(code)) ? '' : reference
+  })
 }
 
 /** A name for the removed list: our identifier pattern, else `other` (never raw input). */

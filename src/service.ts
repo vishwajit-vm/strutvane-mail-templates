@@ -52,7 +52,11 @@ import { type CheckedData, checkData, sampleData, type Variables } from './varia
 export const DEFAULT_PAGE_SIZE = 25
 export const MAX_PAGE_SIZE = 100
 
-/** The most version rows one history page scans (visibility filtering can skip rows). */
+/**
+ * The most version rows one history page scans (visibility filtering can skip rows). A viewer who
+ * may see only some templates can get a short page, or an end of the list, after this many hidden
+ * rows in a row; the next-page cursor is always the id of a row they can see.
+ */
 export const MAX_SCAN = 2_000
 
 /** The most override rows one list reads. */
@@ -176,6 +180,8 @@ export interface ResolvedTemplate {
 export interface ResolveOptions {
   /** Keep the compiled version for later sends (default true; previews pass false). */
   readonly cache?: boolean
+  /** Read the team's published versions (default true; false resolves to the code defaults). */
+  readonly custom?: boolean
 }
 
 /** A rendered preview, and what it was rendered from. */
@@ -242,6 +248,17 @@ export class MailTemplateService {
    * service.register(welcome)
    */
   register<TVariables extends Variables>(definition: MailTemplateDefinition<TVariables>): void {
+    // A definition is checked with the largest limits when it is made; here again with this
+    // app's settings (list length, rendered size), so a default that can't be sent fails at boot.
+    for (const [locale, template] of definition.defaults) {
+      const result = compileParts(definition.variables, template.parts, this.settings)
+      if (!result.ok) {
+        const first = result.issues[0]
+        throw new MailTemplatesError('mail_templates_invalid_definition', {
+          message: `Mail template ${definition.key}: the ${locale} default does not fit this app's settings: ${first === undefined ? 'invalid' : `${first.field || 'template'}: ${first.message}`}`,
+        })
+      }
+    }
     this.registry.register(definition)
   }
 
@@ -509,12 +526,15 @@ export class MailTemplateService {
       }
     }
     const data = out.slice(0, size)
-    const hasMore = out.length > size || (!exhausted && cursor !== undefined)
-    const last = out.length > size ? data.at(-1)?.id : cursor
+    // The cursor is always the id of a returned (visible) row, never of a row the viewer can't
+    // see. When the scan stopped at MAX_SCAN with some rows found, the next page goes on from the
+    // last of them; with none found, the history ends here for this viewer (see the module docs).
+    const last = data.at(-1)?.id
+    const hasMore = last !== undefined && (out.length > size || !exhausted)
     return {
       data,
       hasMore,
-      nextCursor: hasMore && last !== undefined ? String(last) : undefined,
+      nextCursor: hasMore ? String(last) : undefined,
       size,
     }
   }
@@ -549,7 +569,7 @@ export class MailTemplateService {
   ): Promise<ResolvedTemplate> {
     const chain = localeChain(locale ?? this.settings.defaultLocale, this.settings.fallbackLocale)
     const registered = this.registry.has(definition)
-    let database = registered
+    let database = registered && options.custom !== false
     for (const candidate of chain) {
       if (database && editableLocale(this.settings, definition.defaults.keys(), candidate)) {
         try {
@@ -599,6 +619,53 @@ export class MailTemplateService {
         message: `Mail template ${definition.key}: ${checked.problem.variable} must be a ${checked.problem.expected}.`,
       })
     return this.#render(definition.key, resolved.template, checked.data)
+  }
+
+  /**
+   * Resolve and render a mail for sending. When the team's version can't be rendered with this
+   * data (a list longer than the editor's sample made it too large, say), the mail is rendered
+   * from the code default instead, with a warning: a team's wording never stops a mail that the
+   * code default can send.
+   *
+   * @throws MailTemplatesError `mail_templates_render_failed` when the data is wrong or the code
+   * default can't be rendered either
+   * @example
+   * const mail = await service.renderMail(welcome, 'en', { name: 'Ada' })
+   */
+  async renderMail<TVariables extends Variables>(
+    definition: MailTemplateDefinition<TVariables>,
+    locale: string | undefined,
+    data: unknown,
+  ): Promise<RenderedMail> {
+    const resolved = await this.resolve(definition, locale)
+    try {
+      return this.render(definition, resolved, data)
+    } catch (error) {
+      if (
+        resolved.source !== 'custom' ||
+        !(error instanceof MailTemplatesError) ||
+        error.code !== 'mail_templates_render_failed' ||
+        !(error.cause instanceof RenderError || error.cause instanceof SubjectError) ||
+        (error.cause instanceof RenderError && error.cause.code !== 'render_too_large')
+      )
+        throw error
+      this.#deps
+        .logger()
+        .warn(
+          'mail-templates: the custom template could not be rendered; sending the code default',
+          {
+            key: definition.key,
+            locale: resolved.locale,
+            version: resolved.version,
+            reason: error.cause instanceof SubjectError ? error.cause.reason : error.cause.code,
+          },
+        )
+      return this.render(
+        definition,
+        await this.resolve(definition, locale, { custom: false }),
+        data,
+      )
+    }
   }
 
   /**
@@ -671,6 +738,7 @@ export class MailTemplateService {
     } catch (error) {
       if (error instanceof SubjectError)
         throw new MailTemplatesError('mail_templates_render_failed', {
+          cause: error,
           message:
             error.reason === 'header'
               ? `Mail template ${key}: a value would put a line break or control character in the subject.`
@@ -678,6 +746,7 @@ export class MailTemplateService {
         })
       if (error instanceof RenderError)
         throw new MailTemplatesError('mail_templates_render_failed', {
+          cause: error,
           message:
             error.code === 'render_too_large'
               ? `Mail template ${key}: the rendered mail is larger than maxRenderedBytes.`

@@ -15,7 +15,8 @@
 - `defineMailTemplate()`: a key, a description, **typed variables** (`text`, `number`, `boolean`, `url`, `html`, `list`) with sample values, and a default subject / HTML / text **per locale**.
 - `TemplatedMailable`: a framework `Mailable` that sends the team's published wording, or your default, in the recipient's locale (`de-AT` → `de` → the fallback locale).
 - A **logic-less template language**: `{{ name }}`, `{{#items}}…{{/items}}`, `{{^trial}}…{{/trial}}`, `{{! comment }}`. Only the variables you declared; no expressions, helpers, partials or code. Every template is checked when it is saved, with line and column for each problem.
-- **Safe HTML**: values are escaped; the template's own markup is rebuilt by an allowlist sanitiser (no scripts, event handlers, `javascript:` links, CSS `url()`), and a save that would lose anything is refused with the list of what would go.
+- **Safe HTML**: values are escaped (and percent-encoded inside links); the template's own markup is rebuilt by an allowlist sanitiser (no scripts, event handlers, `javascript:` links, CSS `url()`, negative lengths, invisible characters; class names get an `mt-` prefix), and a save that would lose anything is refused with the list of what would go.
+- **A team's wording never stops a mail:** if a team's version can't be rendered with the real data (too large with a long list, a subject over 255 characters), the mail goes out with your default and a warning is logged.
 - **Immutable versions** per team, key and locale: save, publish, roll back (publish an older number), unpublish (back to your default). The oldest unpublished versions are pruned at `maxVersions`.
 - A JSON API under `/api/_mail-templates` (list, show, versions, save, preview, publish, unpublish, test, history), deny by default, and two admin screens in the ui manifest: a version history (`table-timeline`) and an editor entry for ui's future `template-editor` screen type.
 
@@ -85,6 +86,8 @@ The data is type-checked against the variables (`html` values must be `SafeHtml`
 `config/mail-templates.ts` (every key has a safe default): `defaultLocale`, `fallbackLocale`, `locales` (`null` = the locales each template has a code default in; list more to let teams add languages), `maxVersions` (50), `maxTemplateBytes` (100,000), `maxRenderedBytes` (1,000,000), `maxListItems` (200), `testMailsPerMinute` (5), `testMailer`, `path` (`/api/_mail-templates`), `routes` (`true`). See [docs/usage.md](docs/usage.md).
 
 ## Security
+
+**A UI that shows previews must render them in a sandboxed frame.** The editor screen entry carries the requirement (`preview`: `PREVIEW_SANDBOX`, exported): `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no loads except https and `cid:` images, inline styles only). A UI that can't do that shows the HTML as code, as the history screen does.
 
 See [docs/threat-model.md](docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
 

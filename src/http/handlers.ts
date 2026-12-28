@@ -206,6 +206,13 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         parseNoQuery(ctx.query)
         const { key, locale } = await target(ctx, registry, user)
         const input = checkPreview(await optionalBody(ctx))
+        // Draft parts are editing (rendering any text an editor types); viewing covers only the
+        // saved wording.
+        if (
+          input.kind === 'parts' &&
+          !(await mayTemplate(registry, 'update', user, { key, locale }))
+        )
+          return problem('mail_templates_forbidden')
         return json(200, { data: await service.preview(key, locale, input) })
       }),
     test: (ctx) =>
@@ -215,7 +222,12 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         const input = checkTest(await ctx.body())
         if (!(await mayTemplate(registry, 'sendTest', user, { key, locale, to: input.to })))
           return problem('mail_templates_forbidden')
-        if (!limiter.take(`${currentTenant() ?? ''}\u0000${String(user.id)}`))
+        if (
+          !limiter.takeAll([
+            `user\u0000${currentTenant() ?? ''}\u0000${String(user.id)}`,
+            `to\u0000${input.to}`,
+          ])
+        )
           return problem('mail_templates_rate_limited')
         const preview = await service.preview(
           key,

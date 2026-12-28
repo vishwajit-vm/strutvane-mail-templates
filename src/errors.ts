@@ -145,6 +145,8 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
     'The variable :name (line :line, column :column) is not a list or a yes/no value, so it cannot open a section.',
   nested_list:
     'The list :name (line :line, column :column) opens inside another list; lists cannot be nested.',
+  list_in_subject:
+    'The list :name (line :line, column :column) cannot repeat in the subject; use it in the HTML or text part.',
   html_in_attribute:
     'The variable :name (line :line, column :column) holds HTML and cannot stand inside an attribute.',
   html_in_text:
@@ -163,6 +165,8 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   render_too_large: 'The rendered :attribute would be larger than :max bytes.',
   too_much_work:
     'The :attribute repeats too much markup per list item: with :max items a mail would take too long to render. Move markup out of the list sections or shorten them.',
+  too_large_with_lists:
+    'The :attribute repeats too much text per list item: with :max items its own text alone would be larger than :bytes bytes. Move text out of the list sections or shorten them.',
   subject_too_long: 'The rendered subject may have at most :max characters.',
 })
 
@@ -216,10 +220,15 @@ export class MailTemplatesError extends Error {
       readonly message?: string
       readonly hint?: string
       readonly issues?: readonly ValidationIssue[]
+      /** The error behind this one (kept for callers; never put into a response). */
+      readonly cause?: unknown
     } = {},
   ) {
     const known = PROBLEMS[code]
-    super(options.message ?? known.title)
+    super(
+      options.message ?? known.title,
+      options.cause === undefined ? {} : { cause: options.cause },
+    )
     this.name = 'MailTemplatesError'
     this.code = code
     this.hint = options.hint ?? known.hint

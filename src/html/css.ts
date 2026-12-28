@@ -4,8 +4,9 @@
  *
  * Mail clients rely on inline styles, so `style` is allowed, but CSS can fetch URLs (`url(`,
  * `image-set(`, `@import`), run code in old engines (`expression(`, `behavior`, `-moz-binding`)
- * and overlay content (`position`). A declaration that breaks a rule is dropped and reported; the
- * others are rebuilt as `property: value;`.
+ * and overlay content (`position`, negative margins or indents that pull text over other text or
+ * off the edge). A declaration that breaks a rule is dropped and reported; the others are rebuilt
+ * as `property: value;`.
  *
  * @module
  */
@@ -136,6 +137,8 @@ function checkDeclaration(declaration: string): string | undefined {
   if (!CSS_PROPERTIES.has(property)) return undefined
   if (value === '' || value.length > MAX_VALUE || !VALUE_CHARACTERS.test(value)) return undefined
   if (!balancedQuotes(value) || !balancedParentheses(value)) return undefined
+  // No negative lengths: no property here needs one for a mail layout.
+  if (/(?:^|[\s,(])-[0-9.]/.test(value)) return undefined
   // Quotes only for font names.
   if (
     (value.includes('"') || value.includes("'")) &&

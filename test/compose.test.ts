@@ -126,13 +126,19 @@ describe('compileParts', () => {
         { subject: 'x', html: '<p>x</p>'.repeat(10) },
         { maxTemplateBytes: 10_000, maxRenderedBytes: 20 },
       ),
+    ).toEqual(['html:too_large_with_lists'])
+    expect(
+      codes(
+        { subject: 'x', html: '<p>{{ name }}</p>' },
+        { maxTemplateBytes: 10_000, maxRenderedBytes: 8 },
+      ),
     ).toEqual(['html:render_too_large'])
     expect(
       codes(
         { subject: 'x', html: '<p>x</p>', text: 'y'.repeat(30) },
         { maxTemplateBytes: 10_000, maxRenderedBytes: 20 },
       ),
-    ).toEqual(['text:render_too_large'])
+    ).toEqual(['text:too_large_with_lists'])
   })
 
   it('refuses a subject whose rendered sample is too long', () => {

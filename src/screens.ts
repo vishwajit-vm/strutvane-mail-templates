@@ -9,7 +9,9 @@
  * - **`mail-templates.editor`** (`template-editor` v1): the editor's entry. `@strutvane/ui` has no
  *   editor screen type yet, so today it ignores this entry (RFC-0016: unknown types are skipped);
  *   it already carries the API path so a UI that learns the type needs nothing else
- *   (RFC-0036 §10 gap 4). Permission `mail-templates.update`.
+ *   (RFC-0036 §10 gap 4). Permission `mail-templates.update`. Its `preview` field is part of
+ *   the contract: a UI must show a rendered preview only in a sandboxed frame
+ *   ({@link PREVIEW_SANDBOX}), never in the admin's own page.
  *
  * The permissions decide who sees a screen in the sidebar; every API call still checks the
  * `MailTemplate` policy itself.
@@ -34,6 +36,30 @@ export const EDITOR_SCREEN_ID = 'mail-templates.editor'
 /** The permissions the screens need. */
 export const VIEW_PERMISSION = 'mail-templates.view'
 export const UPDATE_PERMISSION = 'mail-templates.update'
+
+/**
+ * How the editor screen must show a rendered preview, carried on the screen entry for the UI.
+ *
+ * **Why a hard requirement?** A preview is HTML a team wrote: sanitised, but still able to style
+ * itself (`display`, `opacity`, layout) and to look like anything. Inside the admin's own page it
+ * could pose as admin controls. In an `<iframe sandbox="">` with `srcdoc` it gets an opaque
+ * origin, no scripts, no forms, no navigation of the admin; the CSP blocks every load except
+ * images over https and inline styles. A UI that can't do this must show the HTML as code.
+ *
+ * @example
+ * `<iframe sandbox="${PREVIEW_SANDBOX.sandbox}" csp="${PREVIEW_SANDBOX.csp}" srcdoc="…">`
+ */
+export const PREVIEW_SANDBOX: {
+  readonly frame: 'iframe'
+  readonly sandbox: ''
+  readonly csp: string
+  readonly required: true
+} = Object.freeze({
+  frame: 'iframe',
+  sandbox: '',
+  csp: "default-src 'none'; img-src https: cid:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
+  required: true,
+})
 
 function t(key: string): ScreenText {
   return { key }
@@ -131,6 +157,7 @@ export function screenRegistrations(
         description: t('mail-templates.editor.description'),
         nav: { group: t('mail-templates.screen.group'), icon: 'edit', order: 41 },
         api: { endpoint: settings.path },
+        preview: PREVIEW_SANDBOX,
       },
     },
   ]

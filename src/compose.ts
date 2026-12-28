@@ -17,9 +17,11 @@ import type { ValidationIssue } from '@strutvane/framework/contracts'
 import { issue } from './errors.ts'
 import { checkPlaceholders } from './html/placeholders.ts'
 import { sanitizeHtml } from './html/sanitize.ts'
+import { INVISIBLE_CLASS } from './invisible.ts'
 import { checkTemplate, type PartMode } from './template/check.ts'
 import { parseTemplate, type TemplateNode, type TemplateProblem } from './template/parse.ts'
 import {
+  estimateStaticBytes,
   estimateSteps,
   MAX_RENDER_STEPS,
   RenderError,
@@ -46,6 +48,8 @@ export interface CompiledTemplate {
   readonly subject: readonly TemplateNode[]
   readonly html: readonly TemplateNode[]
   readonly text: readonly TemplateNode[] | undefined
+  /** Offsets of HTML variable tags inside a URL attribute after its start (percent-encoded). */
+  readonly encode?: ReadonlySet<number>
 }
 
 /** The size limits that apply. */
@@ -62,40 +66,22 @@ export interface PartLimits {
 export const MAX_SUBJECT = 255
 
 /**
- * Invisible characters that spoof text: the Arabic letter mark, Hangul fillers, the Mongolian
- * vowel separator, zero-width space, the bidi embeddings, overrides and isolates
- * (U+202A–U+202E, U+2066–U+2069), word joiner and invisible operators (U+2060–U+2064), the
- * byte-order mark, interlinear annotation marks and the tag characters (U+E0000–U+E007F,
- * "ASCII smuggling"). The left-to-right and right-to-left marks (U+200E, U+200F) and the
- * zero-width joiners (U+200C, U+200D) stay allowed: right-to-left languages, Indic scripts and
- * emoji need them.
- */
-const INVISIBLE =
-  '\\u061c\\u115f\\u1160\\u180e\\u200b\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164\\ufeff\\uffa0\\ufff9-\\ufffb\\u{e0000}-\\u{e007f}'
-
-/**
  * Characters no template source may contain: C0 controls (in the subject also tab and newlines),
  * DEL, C1 controls, line and paragraph separators, the private-use area (the placeholder check
- * uses private-use markers), and {@link INVISIBLE}.
+ * uses private-use markers), and invisible characters (`src/invisible.ts`).
  */
 const BODY_FORBIDDEN = new RegExp(
-  `[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE}]`,
+  `[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE_CLASS}]`,
   'u',
 )
 const SUBJECT_FORBIDDEN = new RegExp(
-  `[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE}]`,
+  `[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE_CLASS}]`,
   'u',
 )
 
 /** What a value may never bring into a subject: a line break or another control character. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
 const SUBJECT_VALUE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
-
-/**
- * Invisible characters a value brings into a subject are removed, not refused: they are common
- * in pasted and right-to-left names, and refusing would let anyone with such a name stop a mail.
- */
-const SUBJECT_VALUE_STRIPPED = new RegExp(`[${INVISIBLE}]`, 'gu')
 
 /** The list length assumed when the limits don't say (the settings' default). */
 const DEFAULT_MAX_LIST_ITEMS = 200
@@ -124,9 +110,10 @@ export function compileParts(
       ? undefined
       : textPart(record['text'], 'text', false, limits, issues)
   if (issues.length > 0 || subject === undefined || html === undefined) return { ok: false, issues }
+  const encode = new Set<number>()
   const trees = {
     subject: parsePart(subject, 'subject', variables, issues),
-    html: parsePart(html, 'html', variables, issues),
+    html: parsePart(html, 'html', variables, issues, encode),
     text: text === undefined ? undefined : parsePart(text, 'text', variables, issues),
   }
   if (issues.length > 0 || trees.subject === undefined || trees.html === undefined)
@@ -143,6 +130,19 @@ export function compileParts(
     issues.push(issue([worst.part], 'too_much_work', { max: items }, worst.part))
     return { ok: false, issues }
   }
+  // The template's own text alone, with every list full, must fit the rendered size: otherwise a
+  // send with a full list fails however short the values are.
+  // The HTML part's markup has a tighter bound: see MAX_MARKUP_BYTES.
+  for (const part of ['html', 'text'] as const) {
+    const tree = trees[part]
+    const max =
+      part === 'html'
+        ? Math.min(limits.maxRenderedBytes, MAX_MARKUP_BYTES)
+        : limits.maxRenderedBytes
+    if (tree !== undefined && estimateStaticBytes(tree, variables, items) > max)
+      issues.push(issue([part], 'too_large_with_lists', { max: items, bytes: max }, part))
+  }
+  if (issues.length > 0) return { ok: false, issues }
   // Every branch once, with one item per list: the sanitiser must see all of the markup.
   try {
     const all = renderNodes(trees.html, structuralData(variables), {
@@ -160,6 +160,7 @@ export function compileParts(
     subject: trees.subject,
     html: trees.html,
     text: trees.text,
+    ...(encode.size === 0 ? {} : { encode }),
   }
   if (issues.length === 0) {
     try {
@@ -201,9 +202,19 @@ export class SubjectError extends Error {
 }
 
 /**
+ * The most bytes of its own markup an HTML template may write with every list full. The rendered
+ * HTML is sanitised as a whole at every send (defence in depth), and the sanitiser's cost is in
+ * the tags it reads: escaped text values add none, `html` values come from code, so this bound
+ * keeps the work an editor can cause per send small (a quarter of a megabyte of markup; mail
+ * clients clip far shorter mails anyway).
+ */
+export const MAX_MARKUP_BYTES = 256_000
+
+/**
  * Render a compiled template with checked data. The HTML is sanitised every time (defence in
  * depth: an `html` value from code, or a row written around this package, still can't add a
- * script).
+ * script); `html` values are also sanitised one by one as they are inserted, so one can't close
+ * or reopen the template's elements.
  *
  * @throws RenderError (size, misuse), SubjectError (header rules)
  * @example
@@ -218,9 +229,14 @@ export function renderCompiled(
   const options = (mode: PartMode) => ({ mode, maxBytes: limits.maxRenderedBytes, budget })
   const rendered = renderNodes(template.subject, data, options('subject'))
   if (SUBJECT_VALUE_FORBIDDEN.test(rendered)) throw new SubjectError('header')
-  const subject = rendered.replace(SUBJECT_VALUE_STRIPPED, '')
+  // Invisible characters from values are removed by the renderer (see render.ts).
+  const subject = rendered
   if ([...subject].length > MAX_SUBJECT) throw new SubjectError('subject_too_long')
-  const html = sanitizeHtml(renderNodes(template.html, data, options('html'))).html
+  const renderedHtml = renderNodes(template.html, data, {
+    ...options('html'),
+    ...(template.encode === undefined ? {} : { encode: template.encode }),
+  })
+  const html = sanitizeHtml(renderedHtml).html
   const text =
     template.text === undefined ? undefined : renderNodes(template.text, data, options('text'))
   return { subject, html, text }
@@ -269,6 +285,7 @@ function parsePart(
   mode: PartMode,
   variables: Variables,
   issues: ValidationIssue[],
+  encode?: Set<number>,
 ): readonly TemplateNode[] | undefined {
   const parsed = parseTemplate(source)
   if (!parsed.ok) {
@@ -276,7 +293,7 @@ function parsePart(
     return undefined
   }
   const problems = checkTemplate(parsed.nodes, source, variables, mode)
-  if (mode === 'html') problems.push(...checkPlaceholders(source, parsed.nodes, variables))
+  if (mode === 'html') problems.push(...checkPlaceholders(source, parsed.nodes, variables, encode))
   for (const problem of problems) issues.push(templateIssue(mode, problem))
   return problems.length === 0 ? parsed.nodes : undefined
 }

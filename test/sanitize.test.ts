@@ -113,7 +113,7 @@ describe('sanitizeHtml: attacks', () => {
     )
     expect(result.removed).toEqual([])
     expect(result.html).toBe(
-      '<p class="lead">Hi <b>there</b><br><a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">go</a><img src="cid:logo" alt="Logo"></p>',
+      '<p class="mt-lead">Hi <b>there</b><br><a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">go</a><img src="cid:logo" alt="Logo"></p>',
     )
   })
 
@@ -176,7 +176,7 @@ describe('sanitizeHtml: attacks', () => {
 
 describe('sanitizeHtml: attribute rules', () => {
   it.each([
-    ['<p class="a b-c_d">x</p>', '<p class="a b-c_d">x</p>'],
+    ['<p class="a b-c_d">x</p>', '<p class="mt-a mt-b-c_d">x</p>'],
     ['<p class="a;b">x</p>', '<p>x</p>'],
     ['<p title="Hello &quot;you&quot;">x</p>', '<p title="Hello &quot;you&quot;">x</p>'],
     ['<p dir="RTL" lang="pt-BR">x</p>', '<p dir="rtl" lang="pt-BR">x</p>'],

@@ -10,7 +10,9 @@
  * - an `html` variable may only stand in the HTML part (`html_in_text`);
  * - a list section may not open inside another list section (`nested_list`): list fields are
  *   plain values, so it could only repeat a top-level list once per item, which multiplies the
- *   work of a render by the list's length per level.
+ *   work of a render by the list's length per level;
+ * - the subject may not repeat a list (`list_in_subject`): a subject is one short line, and a
+ *   list long enough would make it too long to send. `{{^items}}` ("no items") is allowed.
  *
  * @module
  */
@@ -68,6 +70,8 @@ export function checkTemplate(
           walk(node.children, scopes, inList)
         } else if (spec.kind === 'list') {
           if (!node.inverted && inList) report(node.offset, 'nested_list', node.name)
+          if (!node.inverted && mode === 'subject')
+            report(node.offset, 'list_in_subject', node.name)
           // Inverted list sections ("no items") see no item, so no fields come into scope.
           if (node.inverted) walk(node.children, scopes, inList)
           else walk(node.children, [...scopes, new Map(Object.entries(spec.fields))], true)
