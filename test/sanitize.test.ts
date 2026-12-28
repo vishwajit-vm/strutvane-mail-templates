@@ -7,9 +7,10 @@ import fc from 'fast-check'
 import { type DefaultTreeAdapterMap, parseFragment } from 'parse5'
 import { describe, expect, it } from 'vitest'
 import { sanitizeStyle } from '../src/html/css.ts'
-import { decodeAttribute, escapeAttribute, escapeText } from '../src/html/entities.ts'
+import { decodeAttribute, escapeAttribute } from '../src/html/entities.ts'
 import {
   ALLOWED_ELEMENTS,
+  escapeVisibleText,
   IMAGE_SCHEMES,
   LINK_SCHEMES,
   safeUrl,
@@ -308,7 +309,7 @@ describe('helpers', () => {
 
   it('escapes attributes and text', () => {
     expect(escapeAttribute('a"b\'c<d>e&\u0000')).toBe('a&quot;b&#39;c&lt;d&gt;e&amp;')
-    expect(escapeText('<&amp;&x &#1;\u0000')).toBe('&lt;&amp;&amp;x &#1;')
+    expect(escapeVisibleText('<&amp;&x &#1;\u0000').text).toBe('&lt;&amp;&amp;x &#1;')
   })
 
   it('checks URLs', () => {

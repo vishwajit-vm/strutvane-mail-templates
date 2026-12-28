@@ -14,9 +14,9 @@
  *
  * @module
  */
-import { hasInvisible, stripInvisible } from '../invisible.ts'
+import { hasInvisible, INVISIBLE_CLASS } from '../invisible.ts'
 import { sanitizeStyle } from './css.ts'
-import { decodeAttribute, escapeAttribute, escapeText } from './entities.ts'
+import { decodeAttribute, escapeAttribute } from './entities.ts'
 import { type HtmlToken, type RawAttribute, tokenize } from './tokenizer.ts'
 
 /** Elements kept (their allowed attributes below). */
@@ -211,9 +211,9 @@ export function sanitizeHtml(input: string): SanitizeResult {
       case 'text': {
         // Invisible characters spoof text (a right-to-left override flips a file name): removed,
         // whether written as characters or as references, and reported.
-        const text = withoutInvisible(token.raw)
-        if (text !== token.raw) remove('invisible characters')
-        out.push(escapeText(text))
+        const { text, dropped } = escapeVisibleText(token.raw)
+        if (dropped) remove('invisible characters')
+        out.push(text)
         break
       }
       case 'comment':
@@ -376,18 +376,57 @@ const INVISIBLE_NAMED: ReadonlySet<string> = new Set([
   'InvisibleComma',
 ])
 
-/** A well-formed character reference (the only kind {@link escapeText} keeps as a reference). */
-const REFERENCE = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g
+/**
+ * One token of a text node, left to right: a well-formed reference, a bare `&`, a character to
+ * escape, or an invisible character. Bounded quantifiers only (linear).
+ */
+const TEXT_TOKEN = new RegExp(
+  `&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));|[&<>\\u0000]|[${INVISIBLE_CLASS}]`,
+  'gu',
+)
 
-/** Text without invisible characters, as characters or as references to them. */
-function withoutInvisible(raw: string): string {
-  const stripped = stripInvisible(raw)
-  if (!stripped.includes('&')) return stripped
-  return stripped.replace(REFERENCE, (reference, decimal, hex, name) => {
-    if (typeof name === 'string') return INVISIBLE_NAMED.has(name) ? '' : reference
-    const code = typeof hex === 'string' ? Number.parseInt(hex, 16) : Number(decimal)
-    return code <= 0x10ffff && hasInvisible(String.fromCodePoint(code)) ? '' : reference
+/**
+ * Escape a text node and drop invisible characters, raw or written as references, in **one**
+ * left-to-right pass over the input: every `&` is decided where it stands in the input (a kept
+ * reference, or `&amp;`), `<` and `>` are escaped and NUL is removed. A well-formed reference
+ * stays (`&eacute;` and `&#8364;` stay readable; in text it decodes to text, never to markup).
+ * Dropping something can never join a `&` with the text after it into a new reference
+ * (`&&#x202E;#x202E;` stays harmless).
+ *
+ * @example
+ * escapeVisibleText('a&#x202E;b & c') // { text: 'ab &amp; c', dropped: true }
+ */
+export function escapeVisibleText(raw: string): {
+  readonly text: string
+  readonly dropped: boolean
+} {
+  let dropped = false
+  const text = raw.replace(TEXT_TOKEN, (token, decimal, hex, name) => {
+    switch (token) {
+      case '&':
+        return '&amp;'
+      case '<':
+        return '&lt;'
+      case '>':
+        return '&gt;'
+      case '\u0000':
+        return ''
+    }
+    if (!token.startsWith('&')) {
+      dropped = true
+      return ''
+    }
+    const invisible =
+      typeof name === 'string'
+        ? INVISIBLE_NAMED.has(name)
+        : (() => {
+            const code = typeof hex === 'string' ? Number.parseInt(hex, 16) : Number(decimal)
+            return code <= 0x10ffff && hasInvisible(String.fromCodePoint(code))
+          })()
+    if (invisible) dropped = true
+    return invisible ? '' : token
   })
+  return { text, dropped }
 }
 
 /** A name for the removed list: our identifier pattern, else `other` (never raw input). */

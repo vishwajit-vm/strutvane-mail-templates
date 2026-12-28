@@ -231,7 +231,8 @@ export function isValueOfKind(kind: VariableSpec['kind'], value: unknown): boole
 function scalar(kind: VariableSpec['kind'], raw: unknown): ScalarValue | undefined {
   switch (kind) {
     case 'text':
-      return typeof raw === 'string' ? { kind, value: raw } : undefined
+      // A lone surrogate becomes U+FFFD: it has no meaning in a mail, and URL encoding refuses it.
+      return typeof raw === 'string' ? { kind, value: raw.toWellFormed() } : undefined
     case 'number':
       if (typeof raw === 'bigint') return { kind, value: raw.toString() }
       return typeof raw === 'number' && Number.isFinite(raw)

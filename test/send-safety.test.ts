@@ -11,6 +11,7 @@ import { compileParts, MAX_MARKUP_BYTES, renderCompiled } from '../src/compose.t
 import { defineMailTemplate } from '../src/definition.ts'
 import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
+import { recipientKey } from '../src/http/handlers.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
 import { EDITOR_SCREEN_ID, PREVIEW_SANDBOX, screenRegistrations } from '../src/screens.ts'
 import { resolveSettings } from '../src/settings.ts'
@@ -23,7 +24,9 @@ import {
   renderNodes,
 } from '../src/template/render.ts'
 import { checkData, type Variables } from '../src/variables.ts'
-import { mailApp, TENANT_A, TENANT_B, WELCOME_DATA, welcome } from './helpers/app.ts'
+import { actor, mailApp, TENANT_A, TENANT_B, WELCOME_DATA, welcome } from './helpers/app.ts'
+
+const BASE = '/api/_mail-templates'
 
 const VARS = {
   name: { kind: 'text', sample: 'Ada' },
@@ -90,6 +93,15 @@ describe('the work of one send is bounded by its output too', () => {
     })
     // One step for the node, three for its output.
     expect(budget.remaining).toBe(96)
+    // Values are bounded by the byte limit, not charged: long legal data never fails a send
+    // that the save-time estimate allowed.
+    const values = renderBudget(5)
+    renderNodes(nodes('{{ name }}'), data({ name: 'n'.repeat(CHARS_PER_STEP * 100) }), {
+      mode: 'text',
+      maxBytes: 1_000_000,
+      budget: values,
+    })
+    expect(values.remaining).toBe(4)
   })
 
   it('refuses at save markup that would be too large with every list full', () => {
@@ -253,7 +265,7 @@ describe('values in links are URL components', () => {
   it('percent-encodes a value after the start of a link, so it cannot add a query', () => {
     expect(
       render('<a href="mailto:{{ name }}">x</a>', { name: 'a@x.example?bcc=e@x.example' }).html,
-    ).toBe('<a href="mailto:a%40x.example%3Fbcc%3De%40x.example">x</a>')
+    ).toBe('<a href="mailto:a@x.example%3Fbcc%3De@x.example">x</a>')
     expect(
       render('<a href="https://x.example/u/{{ name }}?ref={{ name }}">x</a>', {
         name: '../a b&c=#',
@@ -406,5 +418,77 @@ describe('the history cursor', () => {
       // The scan stops again among hidden rows: with nothing found, the list ends.
       expect(second).toMatchObject({ data: [], hasMore: false, nextCursor: undefined })
     })
+  })
+})
+
+describe('follow-up review', () => {
+  it('never joins a & with the text after a dropped reference into a new reference', () => {
+    for (const input of [
+      '<p>&&#x202E;#x202E;gnp.exe</p>',
+      '<p>&&#8238;#8238;gnp.exe</p>',
+      '<p>&&ZeroWidthSpace;#x202E;x</p>',
+      '<p>&\u202e#x202E;x</p>',
+      '<p>&&#x202E;&#x202E;#x202E;;x</p>',
+    ]) {
+      const result = sanitizeHtml(input)
+      expect(result.html).not.toMatch(/&#(?:x202e|8238);|&ZeroWidthSpace;/i)
+      expect(result.removed).toEqual(['invisible characters'])
+    }
+    expect(sanitizeHtml('<p>&&#x202E;#x202E;gnp.exe</p>').html).toBe('<p>&amp;#x202E;gnp.exe</p>')
+  })
+
+  it('keeps a value from completing a reference begun by the template’s own &', () => {
+    expect(codes('<p>Hello &&{{ name }}</p>')).toEqual([])
+    const html = render('<p>Hello &&{{ name }}</p>', { name: '#x202E;#x202E;gnp.exe' }).html
+    // The template's `&` and the value's text meet in one text node: the invisible reference
+    // they form is dropped, and what follows is plain, visible text.
+    expect(html).toBe('<p>Hello &amp;#x202E;gnp.exe</p>')
+  })
+
+  it('sends a value with a lone surrogate, in a link too, with U+FFFD in its place', () => {
+    const mail = render('<a href="https://x.example/u/{{ name }}">{{ name }}</a>', {
+      name: 'a\ud800b',
+    })
+    expect(mail.html).toBe('<a href="https://x.example/u/a%EF%BF%BDb">a\ufffdb</a>')
+  })
+
+  it('maps any other render failure to mail_templates_render_failed', async () => {
+    const t = await mailApp()
+    await t.as(undefined, async (service) => {
+      const resolved = await service.resolve(welcome, 'en')
+      // A template object whose tree is not a tree: a bug, still one error contract.
+      const broken = { ...resolved, template: { ...resolved.template, html: null } }
+      expect(() =>
+        service.render(welcome, broken as unknown as typeof resolved, WELCOME_DATA),
+      ).toThrow(MailTemplatesError)
+    })
+  })
+
+  it.each([
+    'margin-top: calc(0px - 40px)',
+    'margin-top: calc(40px/-1)',
+    'text-indent: calc(0% - 9999px)',
+    'letter-spacing: calc(0em - 1em)',
+    'margin: 0 -1px',
+    'width: -1px',
+    'padding: calc(1px*-2)',
+  ])('drops a negative length written any way: %s', (style) => {
+    expect(sanitizeHtml(`<p style="${style}">x</p>`).removed).toEqual(['p@style'])
+  })
+
+  it('counts every spelling of one mailbox against one recipient budget', async () => {
+    expect(recipientKey('Ada+test@example.com')).toBe('ada@example.com')
+    expect(recipientKey('+ada@example.com')).toBe('+ada@example.com')
+    const t = await mailApp({ settings: { testMailsPerMinute: 2 } })
+    const send = (who: ReturnType<typeof actor>, to: string) =>
+      t.json('POST', `${BASE}/account.welcome/en/test`, { actor: who, body: { to } })
+    expect((await send(actor('1', ['admin']), 'Ada@example.com')).status).toBe(202)
+    expect((await send(actor('5', ['reader', 'tester']), 'ADA+x@example.com')).status).toBe(202)
+    expect((await send(actor('6', ['reader', 'tester']), 'ada@example.com')).status).toBe(429)
+  })
+
+  it('refuses the other default-ignorable characters in sources', () => {
+    for (const char of ['\u034f', '\u17b4', '\u17b5', '\u{1d173}', '\u{1d17a}'])
+      expect(codes(`<p>x${char}y</p>`)).toEqual(['invalid_characters'])
   })
 })

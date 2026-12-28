@@ -68,6 +68,18 @@ export const CSS_PROPERTIES: ReadonlySet<string> = new Set([
   'opacity',
 ])
 
+/** Properties whose negative values move text over other text or off the edge. */
+const SHIFTING: ReadonlySet<string> = new Set([
+  'margin',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'text-indent',
+  'letter-spacing',
+  'word-spacing',
+])
+
 /** Functions a value may call. */
 const FUNCTIONS: ReadonlySet<string> = new Set([
   'rgb',
@@ -137,8 +149,11 @@ function checkDeclaration(declaration: string): string | undefined {
   if (!CSS_PROPERTIES.has(property)) return undefined
   if (value === '' || value.length > MAX_VALUE || !VALUE_CHARACTERS.test(value)) return undefined
   if (!balancedQuotes(value) || !balancedParentheses(value)) return undefined
-  // No negative lengths: no property here needs one for a mail layout.
-  if (/(?:^|[\s,(])-[0-9.]/.test(value)) return undefined
+  // No negative lengths. Where a negative value would move text (margins, indent, spacing), a `-`
+  // may only join two letters, so calc(0px - 40px) is refused too; elsewhere a negative number
+  // is refused and calc(100% - 4px) stays (a negative width or padding is invalid CSS anyway).
+  const minus = SHIFTING.has(property) ? /(?<![A-Za-z])-|-(?![A-Za-z])/ : /(?:^|[\s,(/*])-[0-9.]/
+  if (minus.test(value)) return undefined
   // Quotes only for font names.
   if (
     (value.includes('"') || value.includes("'")) &&

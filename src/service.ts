@@ -752,7 +752,11 @@ export class MailTemplateService {
               ? `Mail template ${key}: the rendered mail is larger than maxRenderedBytes.`
               : `Mail template ${key}: ${error.variable ?? 'a variable'} can't be rendered.`,
         })
-      throw error
+      // Anything else is a bug here, not in the data: still one error contract for callers.
+      throw new MailTemplatesError('mail_templates_render_failed', {
+        cause: error,
+        message: `Mail template ${key}: the mail can't be rendered.`,
+      })
     }
   }
 

@@ -1,5 +1,6 @@
 /**
- * Character references in attribute values, and the escaping of what the sanitiser writes.
+ * Character references in attribute values, and the escaping of attribute values the sanitiser
+ * writes (text nodes: `escapeVisibleText` in `sanitize.ts`).
  *
  * **Why decode at all?** A URL is checked for its scheme after decoding, the way a browser reads
  * it: `&#106;avascript:` and `java&#x09;script:` are `javascript:`. The sanitiser then writes the
@@ -118,25 +119,6 @@ export function escapeAttribute(value: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-}
-
-/** A `&` that does not start a well-formed character reference. */
-const BARE_AMPERSAND = /&(?!(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)/g
-
-/**
- * Escape a text node: `<` and `>` always, a `&` unless it starts a well-formed reference (so
- * `&eacute;` and `&#8364;` stay readable), NUL removed. A reference in text decodes to text, never
- * to markup.
- *
- * @example
- * escapeText('a < b &amp; c & d') // 'a &lt; b &amp; c &amp; d'
- */
-export function escapeText(raw: string): string {
-  return raw
-    .replaceAll('\u0000', '')
-    .replace(BARE_AMPERSAND, '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
 }

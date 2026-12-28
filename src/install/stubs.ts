@@ -70,8 +70,8 @@ export const POLICY_SOURCE: string = `// Who may see and edit mail templates (@s
 // caller's team.
 //
 //   viewAny   GET /api/_mail-templates (the list) and the history
-//   view      one template: its variables, defaults, versions and previews
-//   update    save a new version (it is not sent until it is published)
+//   view      one template: its variables, defaults, versions and previews of saved wording
+//   update    save a new version (it is not sent until it is published) and preview drafts
 //   publish   publish a version (also rollback to an older one) and unpublish
 //   sendTest  send a test mail (sample data only) to the address in template.to; consider
 //             allowing only the user's own address or your own domain

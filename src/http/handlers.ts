@@ -225,7 +225,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         if (
           !limiter.takeAll([
             `user\u0000${currentTenant() ?? ''}\u0000${String(user.id)}`,
-            `to\u0000${input.to}`,
+            `to\u0000${recipientKey(input.to)}`,
           ])
         )
           return problem('mail_templates_rate_limited')
@@ -318,4 +318,19 @@ function isRequestError(error: unknown): boolean {
 function errorCode(error: unknown): string | undefined {
   const code = error instanceof Error ? (error as { readonly code?: unknown }).code : undefined
   return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : undefined
+}
+
+/**
+ * The per-recipient limiter key of an address: the local part lower-cased and without a
+ * `+suffix`, so `Ada@x`, `ADA@x` and `ada+1@x` (one mailbox at most providers) share one budget.
+ * Only the key: the mail goes to the address as typed.
+ *
+ * @example
+ * recipientKey('Ada+test@example.com') // 'ada@example.com'
+ */
+export function recipientKey(address: string): string {
+  const at = address.lastIndexOf('@')
+  const local = address.slice(0, at).toLowerCase()
+  const plus = local.indexOf('+')
+  return `${plus > 0 ? local.slice(0, plus) : local}${address.slice(at)}`
 }

@@ -97,7 +97,12 @@ export function renderBudget(steps: number = MAX_RENDER_STEPS): RenderBudget {
   return { remaining: steps }
 }
 
-/** Output characters per budget step: writing output costs work too, not only visiting nodes. */
+/**
+ * Characters of the template's own text per budget step: writing markup costs work too (and the
+ * sanitiser's pass over it), not only visiting nodes. Values are not charged: their size is
+ * bounded by `maxRenderedBytes`, escaped text adds no markup, and charging them would let long
+ * but legal data fail a send that the save-time estimate allowed.
+ */
 export const CHARS_PER_STEP = 64
 
 /**
@@ -187,12 +192,14 @@ export function renderNodes(
   const chunks: string[] = []
   let bytes = 0
   const budget = options.budget ?? renderBudget()
-  const emit = (text: string): void => {
+  const emit = (text: string, own: boolean): void => {
     if (text === '') return
     bytes += Buffer.byteLength(text, 'utf8')
     if (bytes > options.maxBytes) throw new RenderError('render_too_large')
-    budget.remaining -= Math.floor(text.length / CHARS_PER_STEP)
-    if (budget.remaining < 0) throw new RenderError('render_too_large')
+    if (own) {
+      budget.remaining -= Math.floor(text.length / CHARS_PER_STEP)
+      if (budget.remaining < 0) throw new RenderError('render_too_large')
+    }
     chunks.push(text)
   }
   // One mutable stack of scopes (pushed per list item, popped after): no copy per item.
@@ -211,7 +218,7 @@ export function renderNodes(
   const walk = (list: readonly TemplateNode[]): void => {
     for (const node of list) {
       step()
-      if (node.kind === 'text') emit(node.value)
+      if (node.kind === 'text') emit(node.value, true)
       else if (node.kind === 'variable')
         emit(
           valueText(
@@ -220,6 +227,7 @@ export function renderNodes(
             options.mode,
             options.encode?.has(node.offset) === true,
           ),
+          false,
         )
       else if (node.kind === 'section') {
         const value = lookup(node.name)
@@ -264,8 +272,10 @@ function valueText(
     case 'text':
     case 'number':
     case 'url': {
-      const plain = stripInvisible(value.value)
-      const text = urlComponent ? encodeURIComponent(plain) : plain
+      const plain = stripInvisible(value.value).toWellFormed()
+      // `@` stays readable (mailto: addresses): the host is fixed before any placeholder, so an
+      // `@` in a path or query changes nothing.
+      const text = urlComponent ? encodeURIComponent(plain).replaceAll('%40', '@') : plain
       return mode === 'html' ? escapeHtml(text) : text
     }
     case 'html':
