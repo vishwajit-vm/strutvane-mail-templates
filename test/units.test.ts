@@ -351,4 +351,14 @@ describe('code rules', () => {
       expect(source, file).not.toMatch(/\bdangerouslySetInnerHTML\b|\binnerHTML\b/)
     }
   })
+
+  it('never hands template text to the framework message formatter (only its own fixed catalog)', () => {
+    for (const file of files(join(import.meta.dirname, '..', 'src'))) {
+      const source = readFileSync(file, 'utf8')
+      // Templates go through the package's own linear parser; the framework's message catalog
+      // is used only to declare this package's fixed messages, in one file.
+      expect(source, file).not.toMatch(/\bformatMessage\b|\bMessageFormatter\b|\bformat\s*\(/)
+      if (!file.endsWith('messages.ts')) expect(source, file).not.toMatch(/\bdefineMessages\b/)
+    }
+  })
 })

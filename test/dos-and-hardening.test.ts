@@ -53,6 +53,40 @@ function timed(run: () => unknown): number {
   return performance.now() - started
 }
 
+describe('the template parser is linear and refuses deep or long input early', () => {
+  const big = { maxTemplateBytes: 1_000_000, maxRenderedBytes: 1_000_000 }
+  const adversarial: readonly [string, string][] = [
+    ['open sections', '{{#items}}'.repeat(100_000)],
+    ['open inverted sections', '{{^flag}}'.repeat(100_000)],
+    ['nested single braces', `${'{'.repeat(300_000)}x${'}'.repeat(300_000)}`],
+    ['unclosed tags', '{{'.repeat(300_000)],
+    ['brace soup', '{{{'.repeat(100_000) + '}}}'.repeat(100_000)],
+    ['message-format-like nesting', `${'{a, select, x {'.repeat(30_000)}y${'}}'.repeat(30_000)}`],
+    ['many tags', '{{ name }}'.repeat(100_000)],
+  ]
+
+  it.each(adversarial)('%s: refused well under a second, in every part', (_name, source) => {
+    const started = performance.now()
+    const parsed = parseTemplate(source)
+    const result = compileParts(
+      VARS,
+      { subject: source.slice(0, 200), html: source, text: source },
+      big,
+    )
+    const elapsed = performance.now() - started
+    expect(result.ok).toBe(false)
+    expect(elapsed).toBeLessThan(1_000)
+    if (!parsed.ok)
+      expect([
+        'too_deep',
+        'too_many_tags',
+        'unclosed_tag',
+        'invalid_tag',
+        'unclosed_section',
+      ]).toContain(parsed.problem.code)
+  })
+})
+
 describe('nested lists (exponential rendering)', () => {
   it('refuses a list section inside any list section, the same list or another', () => {
     const nested = (depth: number) => `${'{{#items}}'.repeat(depth)}x${'{{/items}}'.repeat(depth)}`
