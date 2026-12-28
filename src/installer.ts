@@ -8,7 +8,7 @@
  * 2. writes the `create_mail_templates_tables` migration (fixed name: installing twice never
  *    makes a second copy), with the tenant column when the app has tenancy (`--tenancy` /
  *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`);
- * 3. lists `MailTemplatesServiceProvider` in `bootstrap/providers.ts` and `mail-templates` in
+ * 3. lists `MailTemplatesServiceProvider` in `bootstrap/providers.ts` and `mailTemplates` in
  *    `config/index.ts`.
  *
  * No `.env` keys: nothing here depends on the environment (mail transport settings are the
@@ -34,7 +34,7 @@ const PROVIDER = {
   specifier: '@strutvane/mail-templates/provider',
   name: 'MailTemplatesServiceProvider',
 }
-const CONFIG = { specifier: './mail-templates.ts', name: 'mail-templates' }
+const CONFIG = { specifier: './mail-templates.ts', name: 'mailTemplates' }
 
 /**
  * The installer (see the module docs).

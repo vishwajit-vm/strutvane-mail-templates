@@ -11,8 +11,11 @@ import type { PartLimits } from './compose.ts'
 import { MailTemplatesError } from './errors.ts'
 import { isLocale } from './names.ts'
 
-/** The config key (`config/mail-templates.ts`). */
-export const CONFIG_KEY = 'mail-templates'
+/**
+ * The config key: `config/mail-templates.ts` is listed in `config/index.ts` as `mailTemplates`
+ * (config keys are identifiers there).
+ */
+export const CONFIG_KEY = 'mailTemplates'
 
 /** The default API path. Its last segment starts with `_` so it never meets a resource route. */
 export const DEFAULT_PATH = '/api/_mail-templates'

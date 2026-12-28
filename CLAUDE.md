@@ -18,3 +18,15 @@ Editable, per-tenant transactional mail templates for Strutvane apps (spatie/lar
 ## Commands
 
 - `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. No Docker: SQLite (`node:sqlite`) and PGlite run in process.
+
+## Code map
+
+- `src/definition.ts`, `src/variables.ts`, `src/names.ts`, `src/registry.ts`: what a template is (code side).
+- `src/template/`: the logic-less language (`parse.ts` → `check.ts` → `render.ts`).
+- `src/html/`: tokenizer, entities, CSS allowlist, the sanitiser, and the placeholder position rules.
+- `src/compose.ts`: checks and renders the three parts together (save-time and send-time rules).
+- `src/service.ts` (+ `src/orm.ts`): versions, publish, rollback, history, resolution.
+- `src/mailable.ts`: `TemplatedMailable` and the test mail.
+- `src/http/`: the JSON API (handlers, query parsing, responses); `src/policy.ts`, `src/rate-limit.ts`.
+- `src/provider.ts`, `src/screens.ts`, `src/messages.ts`, `src/settings.ts`; `src/installer.ts` + `src/install/stubs.ts`.
+- Tests: `test/helpers/app.ts` boots a real app on SQLite or PGlite (optionally as a non-owner runtime role for RLS).

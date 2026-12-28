@@ -174,6 +174,34 @@ describe('sanitizeHtml: attacks', () => {
   })
 })
 
+describe('sanitizeHtml: attribute rules', () => {
+  it.each([
+    ['<p class="a b-c_d">x</p>', '<p class="a b-c_d">x</p>'],
+    ['<p class="a;b">x</p>', '<p>x</p>'],
+    ['<p title="Hello &quot;you&quot;">x</p>', '<p title="Hello &quot;you&quot;">x</p>'],
+    ['<p dir="RTL" lang="pt-BR">x</p>', '<p dir="rtl" lang="pt-BR">x</p>'],
+    ['<p dir="sideways" lang="&lt;x&gt;">x</p>', '<p>x</p>'],
+    [
+      '<td align="CENTER" valign="top" width="50%" height="20" colspan="2" rowspan="3">x</td>',
+      '<td align="center" valign="top" width="50%" height="20" colspan="2" rowspan="3">x</td>',
+    ],
+    ['<td align="middle" valign="x" width="50px" colspan="-1">x</td>', '<td>x</td>'],
+    [
+      '<table border="1" cellpadding="2" cellspacing="0" bgcolor="#fff">',
+      '<table border="1" cellpadding="2" cellspacing="0" bgcolor="#fff"></table>',
+    ],
+    ['<table border="x" cellpadding="a" cellspacing="-" bgcolor="url(x)">', '<table></table>'],
+    ['<img src="https://x/y.png" alt="A logo">', '<img src="https://x/y.png" alt="A logo">'],
+    [`<img alt="${'a'.repeat(501)}">`, '<img>'],
+    [`<p title="${'a'.repeat(501)}">x</p>`, '<p>x</p>'],
+    ['<a href="#section">x</a>', '<a href="#section">x</a>'],
+    ['<a href="mailto:help@example.com">x</a>', '<a href="mailto:help@example.com">x</a>'],
+    ['<p style="">x</p>', '<p>x</p>'],
+  ])('%s', (input, html) => {
+    expect(sanitizeHtml(input).html).toBe(html)
+  })
+})
+
 describe('sanitizeHtml: invariants (fuzz)', () => {
   const fragments = fc.constantFrom(
     '<',

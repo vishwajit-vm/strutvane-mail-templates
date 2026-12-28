@@ -254,6 +254,8 @@ export interface MailAppOptions {
   readonly runtimeRole?: boolean
   /** Register the two test templates at boot (default true). */
   readonly register?: boolean
+  /** Runs after the app is created, before it boots (bind fakes). */
+  readonly beforeBoot?: (app: Application) => void
 }
 
 /** What {@link mailApp} returns. */
@@ -363,7 +365,7 @@ export async function mailApp(options: MailAppOptions = {}): Promise<MailApp> {
         mailers: { array: { transport: 'array' } },
         from: { address: 'app@example.com', name: 'App' },
       })),
-      ...(settings === null ? {} : { 'mail-templates': defineConfig(() => settings) }),
+      ...(settings === null ? {} : { mailTemplates: defineConfig(() => settings) }),
     })
     .withProviders([MailTemplatesServiceProvider, TestProvider])
     .create()
@@ -372,6 +374,7 @@ export async function mailApp(options: MailAppOptions = {}): Promise<MailApp> {
   app.container.value(LoggerToken, logger)
   app.container.value(ClockToken, clock)
   app.container.value(DatabaseConnectionToken, connection)
+  options.beforeBoot?.(app)
   await app.boot()
   cleanups.push(async () => {
     await app.shutdown()

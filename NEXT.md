@@ -5,12 +5,35 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 ## Done
 
 - Scaffold: synced library files (tooling `origin/main`, through a temporary manifest target: this repo is not a target in tooling's `manifest.json` yet), package.json with the `strutvane` block, a `minor` changeset.
+- Implementation per RFC-0036 (`src/`): definitions and registry, the template engine (parse, check, render), the HTML tokenizer and allowlist sanitiser, placeholder position rules, parts compilation, the service (versions, publish, rollback, unpublish, history, resolution with locale chain), `TemplatedMailable`, the JSON API with policies and rate limit, screens, provider, installer.
+- Tests (*agent-reported* until the coordinator re-runs them): 11 files, unit, attack-style, fuzz (parse5 as the reference parser), SQLite + PGlite, RLS as a runtime role, HTTP through a real app, installer through the devkit kit, type-level.
+- README, `docs/usage.md`, `docs/threat-model.md`.
 
-## Half-done / next
+## Implementation details that differ from the RFC draft (fold into RFC-0036 before acceptance)
 
-1. Implementation per RFC-0036 (src/).
-2. Tests (unit, fuzz, SQLite + PGlite, HTTP, type-level).
-3. Gate 3x, security review, PR (held until RFC-0036 is accepted).
+- The config key in `config/index.ts` is `mailTemplates` (config keys must be identifiers), the file is `config/mail-templates.ts`.
+- `sendTest` also sees `to` (RFC says so in §7; the policy stub documents it).
+- A placeholder directly after `<` or `</` is refused (`placeholder_position`).
+- `mail_template_versions` uses `t.timestamps()` (`created_at` and `updated_at`), not `created_at` only.
+- `GET /history` also takes `published=true|false`.
+
+## Framework gaps (RFC-0036 §10)
+
+1. No `MailTemplateResolver` token (F9): only `TemplatedMailable` mails are editable.
+2. The framework's mail template renderer is not exported and has no sections: own engine.
+3. No shared HTML sanitiser (F20): own allowlist sanitiser.
+4. ui has no form/editor screen type: the `template-editor` screen entry is inert.
+5. Tenant helpers / `TenantRequiredError` (RFC-0029) not exported: matched by name.
+6. `MailQueueToken` unbound: test mails are sent synchronously.
+7. No `packageModel` (RFC-0029 item 8): one audited cast in `src/orm.ts`.
+8. No row lock in the ORM: concurrent saves rely on the unique `(template_id, version)` index (409).
+9. No request locale: the editor passes the locale in the path.
+
+## Next
+
+1. Gate 3x under lane b, security review, fix findings, gate 3x again.
+2. PR "feat: @strutvane/mail-templates 0.1 (RFC-0036)", held until RFC-0036 is accepted.
+3. Add the repo to tooling's `manifest.json` (then `sync.mjs` keeps the synced files current).
 
 ## How to verify
 
