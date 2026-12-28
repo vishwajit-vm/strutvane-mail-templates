@@ -20,7 +20,8 @@
  * @module
  */
 import { lineColumn, type TemplateNode, type TemplateProblem } from '../template/parse.ts'
-import type { Variables } from '../variables.ts'
+import type { FieldVariable, VariableSpec, Variables } from '../variables.ts'
+import { decodeAttribute } from './entities.ts'
 import { tokenize } from './tokenizer.ts'
 
 /** A marker: kind character, index, end character. */
@@ -33,12 +34,16 @@ const URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src'])
  * Literal starts that fix where a URL attribute points, before its first placeholder: an http(s)
  * URL up to the end of its host, or a scheme whose target the template can't move elsewhere.
  */
-const URL_START = /^(?:https?:\/\/[^/?#\s\uE000-\uE002]+[/?#]|mailto:|cid:|#)/i
+const URL_START = /^(?:https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?[/?#]|mailto:|cid:|#)/i
 
 interface Marked {
   readonly offset: number
   readonly variable: string | undefined
+  /** The variable's kind where it stands (the innermost list's fields first), if declared. */
+  readonly kind: string | undefined
 }
+
+type Scope = ReadonlyMap<string, VariableSpec | FieldVariable>
 
 /**
  * Check where the tags of an HTML template stand.
@@ -52,26 +57,43 @@ export function checkPlaceholders(
   variables: Variables,
 ): TemplateProblem[] {
   const marks: Marked[] = []
-  const mark = (offset: number, variable: string | undefined): string => {
-    marks.push({ offset, variable })
+  const mark = (offset: number, variable: string | undefined, kind?: string): string => {
+    marks.push({ offset, variable, kind })
     return `${variable === undefined ? '\uE002' : '\uE000'}${marks.length - 1}\uE001`
   }
-  const serialize = (list: readonly TemplateNode[]): string =>
+  // Names resolve like the check and the renderer do: the innermost list item's fields first.
+  const lookup = (scopes: readonly Scope[], name: string): string | undefined => {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const found = scopes[index]?.get(name)
+      if (found !== undefined) return found.kind
+    }
+    return undefined
+  }
+  const serialize = (list: readonly TemplateNode[], scopes: readonly Scope[]): string =>
     list
       .map((node) => {
         switch (node.kind) {
           case 'text':
             return node.value
           case 'variable':
-            return mark(node.offset, node.name)
+            return mark(node.offset, node.name, lookup(scopes, node.name))
           case 'comment':
             return mark(node.offset, undefined)
-          default:
-            return `${mark(node.offset, undefined)}${serialize(node.children)}${mark(node.offset, undefined)}`
+          default: {
+            const spec = scopes.reduceRight<VariableSpec | FieldVariable | undefined>(
+              (found, scope) => found ?? scope.get(node.name),
+              undefined,
+            )
+            const inner =
+              spec !== undefined && spec.kind === 'list' && !node.inverted
+                ? [...scopes, new Map(Object.entries(spec.fields))]
+                : scopes
+            return `${mark(node.offset, undefined)}${serialize(node.children, inner)}${mark(node.offset, undefined)}`
+          }
         }
       })
       .join('')
-  const marked = serialize(nodes)
+  const marked = serialize(nodes, [new Map(Object.entries(variables))])
   const problems: TemplateProblem[] = []
   const report = (index: number, code: string): void => {
     const at = marks[index]
@@ -116,31 +138,26 @@ export function checkPlaceholders(
         report(Number(structural[2]), 'placeholder_position')
         continue
       }
-      const htmlMark = all.find((match) => {
-        const name = marks[Number(match[2])]?.variable
-        return name !== undefined && lookupKind(variables, name) === 'html'
-      })
+      const htmlMark = all.find((match) => marks[Number(match[2])]?.kind === 'html')
       if (htmlMark !== undefined) {
         report(Number(htmlMark[2]), 'html_in_attribute')
         continue
       }
       if (URL_ATTRIBUTES.has(attribute.name)) {
-        const value = attribute.value.trimStart()
+        // Read the value as the sanitiser and browsers will: references decoded (`&#64;` is `@`,
+        // `&#47;` is `/`), tabs and newlines removed. The markers are private-use characters, so
+        // decoding leaves them intact; an unknown named reference refuses the link.
+        const decoded = decodeAttribute(attribute.value)
+        const value = decoded?.replace(/[\t\n\r]/g, '').trimStart()
+        if (value === undefined) {
+          report(index, 'url_placeholder')
+          continue
+        }
         if (URL_START.test(value)) continue
-        const startsWithMark = value.startsWith(first[0])
-        const variable = marks[index]?.variable
-        const spec = variable === undefined ? undefined : lookupKind(variables, variable)
-        if (!startsWithMark || spec !== 'url') report(index, 'url_placeholder')
+        if (!value.startsWith(first[0]) || marks[index]?.kind !== 'url')
+          report(index, 'url_placeholder')
       }
     }
   }
   return problems
-}
-
-/** The kind of a top-level variable or of a list field with that name. */
-function lookupKind(variables: Variables, name: string): string | undefined {
-  if (Object.hasOwn(variables, name)) return variables[name]?.kind
-  for (const spec of Object.values(variables))
-    if (spec.kind === 'list' && Object.hasOwn(spec.fields, name)) return spec.fields[name]?.kind
-  return undefined
 }

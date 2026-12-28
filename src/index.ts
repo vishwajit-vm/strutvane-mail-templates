@@ -38,6 +38,7 @@ export type {
   Page,
   Preview,
   ResolvedTemplate,
+  ResolveOptions,
   TemplateDetail,
   TemplateSummary,
   VariableView,

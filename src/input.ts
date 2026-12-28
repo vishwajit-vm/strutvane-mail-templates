@@ -9,7 +9,7 @@
 import { isValidAddress } from '@strutvane/framework'
 import type { ValidationIssue } from '@strutvane/framework/contracts'
 import { invalid, issue } from './errors.ts'
-import { VERSION_NUMBER } from './names.ts'
+import { FORBIDDEN_NAMES, VERSION_NUMBER } from './names.ts'
 
 /**
  * A checked save: the parts (checked later against the template's variables), the version the
@@ -165,7 +165,10 @@ function object(body: unknown): Readonly<Record<string, unknown>> {
   return body as Readonly<Record<string, unknown>>
 }
 
-/** A request key safe to echo back in an issue: an identifier of at most 64 characters. */
+/**
+ * A request key safe to echo back in an issue: an identifier of at most 64 characters, and not
+ * a prototype name (a client that sets form errors by path must not get `__proto__`).
+ */
 const ECHOABLE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 function unknown(
@@ -176,7 +179,9 @@ function unknown(
   for (const key of Object.keys(record))
     if (!allowed.includes(key))
       // Only a key that looks like a field name is echoed; anything else is reported without it.
-      issues.push(issue(ECHOABLE_KEY.test(key) ? [key] : [], 'unknown_key'))
+      issues.push(
+        issue(ECHOABLE_KEY.test(key) && !FORBIDDEN_NAMES.has(key) ? [key] : [], 'unknown_key'),
+      )
   return issues
 }
 

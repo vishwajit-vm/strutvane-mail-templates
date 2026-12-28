@@ -161,6 +161,8 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
     'The link at line :line, column :column must start with a full https:// or http:// address (scheme, host and a /, ? or #), mailto:, cid:, # or a url variable.',
   unsafe_html: 'The HTML contains :item, which is not allowed and would be removed.',
   render_too_large: 'The rendered :attribute would be larger than :max bytes.',
+  too_much_work:
+    'The :attribute repeats too much markup per list item: with :max items a mail would take too long to render. Move markup out of the list sections or shorten them.',
   subject_too_long: 'The rendered subject may have at most :max characters.',
 })
 

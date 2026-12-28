@@ -204,7 +204,7 @@ export function sanitizeHtml(input: string): SanitizeResult {
         })
         break
       case 'end':
-        handleEnd(token.name, out, stack, remove)
+        handleEnd(token.name, out, stack)
         break
     }
   }
@@ -260,18 +260,11 @@ function handleStart(
   }
 }
 
-function handleEnd(
-  name: string,
-  out: string[],
-  stack: OpenStack,
-  remove: (item: string) => void,
-): void {
+function handleEnd(name: string, out: string[], stack: OpenStack): void {
   if (!ALLOWED_ELEMENTS.has(name) || VOID_ELEMENTS.has(name)) return
-  if ((stack.counts.get(name) ?? 0) === 0) {
-    // Closes nothing: dropped, and reported so the editor sees the broken markup.
-    remove(`</${itemName(name)}>`)
-    return
-  }
+  // Closes nothing: dropped in O(1). Not reported: the save check renders every branch at once,
+  // so a closing tag wrapped in {{^flag}} legitimately closes nothing there.
+  if ((stack.counts.get(name) ?? 0) === 0) return
   // The stack is at most MAX_NESTING deep; every element popped here is closed exactly once.
   for (;;) {
     const top = stack.names.pop()

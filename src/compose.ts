@@ -19,7 +19,13 @@ import { checkPlaceholders } from './html/placeholders.ts'
 import { sanitizeHtml } from './html/sanitize.ts'
 import { checkTemplate, type PartMode } from './template/check.ts'
 import { parseTemplate, type TemplateNode, type TemplateProblem } from './template/parse.ts'
-import { RenderError, renderNodes } from './template/render.ts'
+import {
+  estimateSteps,
+  MAX_RENDER_STEPS,
+  RenderError,
+  renderBudget,
+  renderNodes,
+} from './template/render.ts'
 import { type CheckedData, sampleData, structuralData, type Variables } from './variables.ts'
 
 /**
@@ -48,25 +54,51 @@ export interface PartLimits {
   readonly maxTemplateBytes: number
   /** Per rendered part, in UTF-8 bytes. */
   readonly maxRenderedBytes: number
+  /** The most items of one list at send time (default 200): the save-time work estimate uses it. */
+  readonly maxListItems?: number
 }
 
 /** The longest subject source and rendered subject, in code points. */
 export const MAX_SUBJECT = 255
 
 /**
- * Characters no part may contain: C0 controls (in the subject also tab and newlines), DEL, C1
- * controls, line and paragraph separators, the private-use area (the placeholder check uses
- * private-use markers), and invisible characters that spoof text: zero-width space, the bidi
- * embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) and the byte-order mark.
- * The left-to-right and right-to-left marks (U+200E, U+200F) and the zero-width joiners
- * (U+200C, U+200D) stay allowed: right-to-left languages, Indic scripts and emoji need them.
+ * Invisible characters that spoof text: the Arabic letter mark, Hangul fillers, the Mongolian
+ * vowel separator, zero-width space, the bidi embeddings, overrides and isolates
+ * (U+202A–U+202E, U+2066–U+2069), word joiner and invisible operators (U+2060–U+2064), the
+ * byte-order mark, interlinear annotation marks and the tag characters (U+E0000–U+E007F,
+ * "ASCII smuggling"). The left-to-right and right-to-left marks (U+200E, U+200F) and the
+ * zero-width joiners (U+200C, U+200D) stay allowed: right-to-left languages, Indic scripts and
+ * emoji need them.
  */
-const BODY_FORBIDDEN =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b\u2028-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/
-const SUBJECT_FORBIDDEN =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
-  /[\u0000-\u001f\u007f-\u009f\u200b\u2028-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/
+const INVISIBLE =
+  '\\u061c\\u115f\\u1160\\u180e\\u200b\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164\\ufeff\\uffa0\\ufff9-\\ufffb\\u{e0000}-\\u{e007f}'
+
+/**
+ * Characters no template source may contain: C0 controls (in the subject also tab and newlines),
+ * DEL, C1 controls, line and paragraph separators, the private-use area (the placeholder check
+ * uses private-use markers), and {@link INVISIBLE}.
+ */
+const BODY_FORBIDDEN = new RegExp(
+  `[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE}]`,
+  'u',
+)
+const SUBJECT_FORBIDDEN = new RegExp(
+  `[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ue000-\\uf8ff${INVISIBLE}]`,
+  'u',
+)
+
+/** What a value may never bring into a subject: a line break or another control character. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
+const SUBJECT_VALUE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+
+/**
+ * Invisible characters a value brings into a subject are removed, not refused: they are common
+ * in pasted and right-to-left names, and refusing would let anyone with such a name stop a mail.
+ */
+const SUBJECT_VALUE_STRIPPED = new RegExp(`[${INVISIBLE}]`, 'gu')
+
+/** The list length assumed when the limits don't say (the settings' default). */
+const DEFAULT_MAX_LIST_ITEMS = 200
 
 /**
  * Check template parts against a set of variables; returns the compiled template, or every issue.
@@ -100,6 +132,17 @@ export function compileParts(
   if (issues.length > 0 || trees.subject === undefined || trees.html === undefined)
     return { ok: false, issues }
   if (text !== undefined && trees.text === undefined) return { ok: false, issues }
+  // The worst case of a send (every list full), so a saved template never runs out of budget.
+  const items = limits.maxListItems ?? DEFAULT_MAX_LIST_ITEMS
+  const costs = (['subject', 'html', 'text'] as const).map((part) => {
+    const tree = trees[part]
+    return { part, steps: tree === undefined ? 0 : estimateSteps(tree, variables, items) }
+  })
+  if (costs.reduce((sum, cost) => sum + cost.steps, 0) > MAX_RENDER_STEPS) {
+    const worst = costs.reduce((a, b) => (b.steps > a.steps ? b : a))
+    issues.push(issue([worst.part], 'too_much_work', { max: items }, worst.part))
+    return { ok: false, issues }
+  }
   // Every branch once, with one item per list: the sanitiser must see all of the markup.
   try {
     const all = renderNodes(trees.html, structuralData(variables), {
@@ -171,9 +214,11 @@ export function renderCompiled(
   data: CheckedData,
   limits: PartLimits,
 ): RenderedMail {
-  const options = (mode: PartMode) => ({ mode, maxBytes: limits.maxRenderedBytes })
-  const subject = renderNodes(template.subject, data, options('subject'))
-  if (SUBJECT_FORBIDDEN.test(subject)) throw new SubjectError('header')
+  const budget = renderBudget()
+  const options = (mode: PartMode) => ({ mode, maxBytes: limits.maxRenderedBytes, budget })
+  const rendered = renderNodes(template.subject, data, options('subject'))
+  if (SUBJECT_VALUE_FORBIDDEN.test(rendered)) throw new SubjectError('header')
+  const subject = rendered.replace(SUBJECT_VALUE_STRIPPED, '')
   if ([...subject].length > MAX_SUBJECT) throw new SubjectError('subject_too_long')
   const html = sanitizeHtml(renderNodes(template.html, data, options('html'))).html
   const text =

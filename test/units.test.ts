@@ -145,7 +145,7 @@ describe('request bodies', () => {
       'publish:invalid_type',
     ])
     expect(codesOf(() => checkSave(JSON.parse('{"__proto__": {"x": 1}}')))).toEqual([
-      '__proto__:unknown_key',
+      ':unknown_key', // a prototype name is never echoed
     ])
     expect(codesOf(() => checkSave(null))).toEqual([':invalid_type'])
     expect(codesOf(() => checkSave([]))).toEqual([':invalid_type'])

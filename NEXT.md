@@ -6,7 +6,7 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 
 - Scaffold: synced library files (tooling `origin/main`, through a temporary manifest target: this repo is not a target in tooling's `manifest.json` yet), package.json with the `strutvane` block, a `minor` changeset.
 - Implementation per RFC-0036 (`src/`): definitions and registry, the template engine (parse, check, render), the HTML tokenizer and allowlist sanitiser, placeholder position rules, parts compilation, the service (versions, publish, rollback, unpublish, history, resolution with locale chain), `TemplatedMailable`, the JSON API with policies and rate limit, screens, provider, installer.
-- Security review (security-reviewer agent): every finding fixed with a regression test for its class (`test/dos-and-hardening.test.ts`, `test/service.test.ts`).
+- Security review (security-reviewer agent), two rounds: every finding fixed with a regression test for its class (`test/dos-and-hardening.test.ts`, `test/service.test.ts`), except the MySQL publish/prune race (documented limit, framework gap 8).
 - Tests (*agent-reported* until the coordinator re-runs them): 11 files, unit, attack-style, fuzz (parse5 as the reference parser), SQLite + PGlite, RLS as a runtime role, HTTP through a real app, installer through the devkit kit, type-level.
 - README, `docs/usage.md`, `docs/threat-model.md`.
 
@@ -18,12 +18,13 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 - `mail_template_versions` uses `t.timestamps()` (`created_at` and `updated_at`), not `created_at` only.
 - `GET /history` also takes `published=true|false`.
 - `locales: null` means the locales each template has a code default in (not any well-formed tag): bounded storage.
-- A list section inside a list section is refused (`nested_list`); renders have a 1,000,000-step budget.
-- An `html` variable inside an attribute is refused (`html_in_attribute`); an http(s) link with a placeholder must fix its host first (`https://host/`).
-- A closing tag that closes nothing, and nesting deeper than 256, are reported by the sanitiser (save refused).
-- Zero-width space, bidi embeddings/overrides/isolates and U+FEFF are refused in every part.
+- A list section inside a list section is refused (`nested_list`); one 250,000-step render budget per mail (nodes and list items) with a save-time worst-case estimate (`too_much_work`).
+- An `html` variable inside an attribute is refused (`html_in_attribute`); an http(s) link with a placeholder must fix `scheme://host[:port]` first, checked after references are decoded; placeholder kinds resolve in their list scope.
+- Nesting deeper than 256 is reported by the sanitiser (save refused); a closing tag that closes nothing is dropped in O(1).
+- Invisible characters (bidi controls, zero-width, fillers, tag characters) are refused in template sources and removed from values in the rendered subject.
 - The test recipient's domain is lower-cased and punycode-encoded before the policy sees it.
-- Lists (versions, history) never load bodies; compiled published versions are cached (bounded LRU, verified against the stored parts).
+- Lists (versions, history) never load bodies; compiled published versions are cached for sends only (bounded by count and size, verified against the stored parts).
+- Known limit: on MySQL/MariaDB (REPEATABLE READ) a publish racing a prune can still point at a deleted version (fallback to the default with a warning) until the ORM has a row lock (gap 8).
 
 ## Framework gaps (RFC-0036 §10)
 

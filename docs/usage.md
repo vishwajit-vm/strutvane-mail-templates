@@ -11,7 +11,7 @@ Design and every rule's reason: hub RFC-0036. This page is the short version for
 | `{{#trial}}…{{/trial}}` / `{{^trial}}…{{/trial}}` | a `boolean`: show when true / when false |
 | `{{! note }}` | a comment, never rendered |
 
-A list section can't open inside another list section (`nested_list`): list fields are plain values, and repeating a list per item of a list multiplies the work of every send.
+A list section can't open inside another list section (`nested_list`): list fields are plain values, and repeating a list per item of a list multiplies the work of every send. A template whose worst case (every list at `maxListItems`) would take more than 250,000 render steps is refused (`too_much_work`): keep list sections short.
 
 Nothing else: no expressions, helpers, partials, triple braces, dotted paths or delimiter changes. A tag that isn't one of these is a save error with its line and column. A variable that isn't declared is an error, and names like `constructor` or `__proto__` can never be declared.
 
@@ -19,7 +19,7 @@ Kinds:
 
 | Kind | Value at send time | Where it may stand |
 |---|---|---|
-| `text` | string | anywhere (no line breaks in the subject) |
+| `text` | string | anywhere (no line breaks in the subject; invisible characters are removed from the subject) |
 | `number` | finite number or bigint | anywhere |
 | `boolean` | boolean | as a section only |
 | `url` | `https:`, `http:` or `mailto:` URL, at most 2,048 characters | anywhere; the only kind that may start an `href` or `src` |
@@ -28,9 +28,9 @@ Kinds:
 
 ## Where placeholders may stand in HTML
 
-In text and inside quoted attribute values. Never in a tag or attribute name, an unquoted value, a `style` attribute, or directly after `<`; an `html` variable never inside an attribute. An `href` or `src` with a placeholder must start with a `url` variable, or with a literal that fixes where it points: `https://host/` (scheme, host and a `/`, `?` or `#`), `mailto:`, `cid:` or `#`. So `href="https://example.com/orders/{{ id }}"` is fine, `href="https:{{ x }}"` is not (the value would choose the host).
+In text and inside quoted attribute values. Never in a tag or attribute name, an unquoted value, a `style` attribute, or directly after `<`; an `html` variable never inside an attribute. An `href` or `src` with a placeholder must start with a `url` variable, or with a literal that fixes where it points: `https://host/` (scheme, host and a `/`, `?` or `#`), `mailto:`, `cid:` or `#`. So `href="https://example.com/orders/{{ id }}"` is fine, `href="https:{{ x }}"` is not (the value would choose the host). The check reads the link after character references are decoded, so `&#64;` or `&#47;` can't hide an `@` or `/`.
 
-A closing tag that closes nothing, and elements nested deeper than 256, are reported like any other removed markup, so the save is refused.
+Elements nested deeper than 256 are reported like any other removed markup, so the save is refused; a closing tag that closes nothing is dropped.
 
 ## Which wording is sent
 

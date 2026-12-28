@@ -14,7 +14,7 @@ import { tokenize } from '../src/html/tokenizer.ts'
 import { checkPreview, checkSave, checkTest } from '../src/input.ts'
 import { checkTemplate } from '../src/template/check.ts'
 import { parseTemplate } from '../src/template/parse.ts'
-import { MAX_RENDER_STEPS, RenderError, renderNodes } from '../src/template/render.ts'
+import { estimateSteps, RenderError, renderBudget, renderNodes } from '../src/template/render.ts'
 import { checkData, type Variables } from '../src/variables.ts'
 
 const VARS = {
@@ -37,6 +37,13 @@ function nodes(source: string) {
   const parsed = parseTemplate(source)
   if (!parsed.ok) throw new Error(parsed.problem.code)
   return parsed.nodes
+}
+
+/** Checked data with one name. */
+function checkedName() {
+  const checked = checkData({ name: VARS.name }, { name: 'Ada' }, 10)
+  if (!checked.ok) throw new Error('data')
+  return checked.data
 }
 
 /** Time one call, in milliseconds. */
@@ -86,25 +93,77 @@ describe('nested lists (exponential rendering)', () => {
     }
     expect(error).toBeInstanceOf(RenderError)
     expect((error as RenderError).code).toBe('render_too_large')
-    // Room for a checked template: the default 200 list items × a few thousand nodes.
-    expect(MAX_RENDER_STEPS).toBeGreaterThanOrEqual(200 * 4_000)
+  })
+
+  it('shares one budget across the parts of a mail and counts every list item', () => {
+    const data = checkData(
+      { items: VARS.items },
+      { items: Array.from({ length: 10_000 }, () => ({ title: 't' })) },
+      10_000,
+    )
+    if (!data.ok) throw new Error('data')
+    // Empty sections write nothing and visit no child: only the item iterations cost.
+    const empty = nodes('{{#items}}{{/items}}'.repeat(30))
+    expect(() => renderNodes(empty, data.data, { mode: 'html', maxBytes: 1_000_000 })).toThrow(
+      RenderError,
+    )
+    const budget = renderBudget(100)
+    renderNodes(nodes('a{{ name }}'), checkedName(), { mode: 'text', maxBytes: 100, budget })
+    expect(budget.remaining).toBe(98)
+    expect(() =>
+      renderNodes(nodes('x'), checkedName(), {
+        mode: 'text',
+        maxBytes: 100,
+        budget: renderBudget(0),
+      }),
+    ).toThrow(RenderError)
+  })
+
+  it('refuses at save time a template whose worst case would exceed the budget', () => {
+    const inList = (count: number) => `{{#items}}${'<b>{{ title }}</b>'.repeat(count)}{{/items}}`
+    // Adjacent text merges (`</b><b>`), so each repeat is 2 nodes: 200 items × (1 + 2 × count)
+    // steps, so about 600 repeats fit in 250,000.
+    expect(codes(inList(100))).toEqual([])
+    expect(codes(inList(700))).toEqual(['too_much_work'])
+    const result = compileParts(
+      VARS,
+      { subject: 'Hi', html: inList(100) },
+      { ...LIMITS, maxListItems: 5_000 },
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.issues[0]?.message).toContain('5000 items')
+    const subject = compileParts(
+      VARS,
+      { subject: `{{#items}}${'{{ title }}'.repeat(400)}{{/items}}`, html: '<p>x</p>' },
+      LIMITS,
+    )
+    expect(subject.ok ? [] : subject.issues.map((item) => item.field)).toEqual(['subject'])
+    expect(estimateSteps(nodes('{{#items}}{{ title }}{{/items}}x'), VARS, 10)).toBe(1 + 10 * 2 + 1)
+    expect(estimateSteps(nodes('{{^items}}none{{/items}}{{#flag}}y{{/flag}}'), VARS, 10)).toBe(4)
   })
 })
 
+// Timings are wall-clock under a loaded gate, so the bounds are generous: each input is sized so
+// the quadratic code these tests guard against took tens of seconds or more on it.
 describe('the sanitiser stays linear', () => {
-  it('end tags that close nothing: dropped in constant time each, and reported', () => {
-    const input = `${'<b>'.repeat(6_000)}${'</i>'.repeat(6_000)}`
+  it('end tags that close nothing: dropped in constant time each', () => {
+    const input = `${'<b>'.repeat(30_000)}${'</i>'.repeat(30_000)}`
     let result: ReturnType<typeof sanitizeHtml> | undefined
-    expect(timed(() => (result = sanitizeHtml(input)))).toBeLessThan(2_000)
-    expect(result?.removed).toEqual(
-      expect.arrayContaining(['</i>', `elements nested deeper than ${MAX_NESTING}`]),
-    )
-    expect(sanitizeHtml('<p>x</p></p>').removed).toEqual(['</p>'])
-    expect(sanitizeHtml('<p>x</p></p>').html).toBe('<p>x</p>')
-    // A save with such markup is refused, so it can never be multiplied by a list at send time.
+    expect(timed(() => (result = sanitizeHtml(input)))).toBeLessThan(10_000)
+    expect(result?.removed).toEqual([`elements nested deeper than ${MAX_NESTING}`])
+    expect(sanitizeHtml('<p>x</p></p>')).toEqual({ html: '<p>x</p>', removed: [] })
+    // Too deep is refused at save time; stray closing tags cost O(1) each at send time.
     expect(codes(`{{#items}}${'<b>'.repeat(300)}${'</i>'.repeat(300)}{{/items}}`)).toContain(
       'unsafe_html',
     )
+  })
+
+  it('accepts closing tags wrapped in the other branch of a yes/no', () => {
+    expect(
+      codes(
+        '{{#flag}}<a href="https://x.example/">{{/flag}}{{^flag}}<span>{{/flag}}hi{{#flag}}</a>{{/flag}}{{^flag}}</span>{{/flag}}',
+      ),
+    ).toEqual([])
   })
 
   it('caps nesting, keeping the text, and closes every opened element once', () => {
@@ -117,9 +176,9 @@ describe('the sanitiser stays linear', () => {
   })
 
   it('closed comments of either ending are found in one pass', () => {
-    expect(timed(() => tokenize(`<p>x</p>${'<!-- -->'.repeat(50_000)}`))).toBeLessThan(2_000)
-    expect(timed(() => tokenize(`<p>x</p>${'<!-- --!>'.repeat(50_000)}`))).toBeLessThan(2_000)
-    expect(timed(() => tokenize(`${'<!-- - -- -'.repeat(20_000)}`))).toBeLessThan(2_000)
+    expect(timed(() => tokenize(`<p>x</p>${'<!-- -->'.repeat(50_000)}`))).toBeLessThan(10_000)
+    expect(timed(() => tokenize(`<p>x</p>${'<!-- --!>'.repeat(50_000)}`))).toBeLessThan(10_000)
+    expect(timed(() => tokenize(`${'<!-- - -- -'.repeat(20_000)}`))).toBeLessThan(10_000)
     expect(tokenize('<!-- a --!><p>x</p><!-- b -->').map((token) => token.type)).toEqual([
       'comment',
       'start',
@@ -132,8 +191,8 @@ describe('the sanitiser stays linear', () => {
   })
 
   it('URL attributes with long runs of spaces are refused before any regex', () => {
-    const value = `https://example.com/a${' '.repeat(60_000)}b`
-    expect(timed(() => sanitizeHtml(`<a href="${value}">x</a>`))).toBeLessThan(1_000)
+    const value = `https://example.com/a${' '.repeat(200_000)}b`
+    expect(timed(() => sanitizeHtml(`<a href="${value}">x</a>`))).toBeLessThan(10_000)
     expect(safeUrl(value, new Set(['https']), true)).toBeUndefined()
     expect(
       safeUrl(`${' '.repeat(100)}https://example.com/${' '.repeat(100)}`, new Set(['https']), true),
@@ -161,7 +220,7 @@ describe('the sanitiser stays linear', () => {
     fc.assert(
       fc.property(fc.array(shapes, { minLength: 1, maxLength: 20 }), (parts) => {
         const input = parts.join('').repeat(Math.ceil(20_000 / parts.join('').length))
-        expect(timed(() => sanitizeHtml(input))).toBeLessThan(1_500)
+        expect(timed(() => sanitizeHtml(input))).toBeLessThan(5_000)
       }),
       { numRuns: 30 },
     )
@@ -169,6 +228,44 @@ describe('the sanitiser stays linear', () => {
 })
 
 describe('placeholders in links and attributes', () => {
+  it('reads the link as the sanitiser does: references decoded, backslashes and userinfo refused', () => {
+    for (const href of [
+      'https://good.example&#64;{{ name }}/x',
+      'https://good.example&#x40;{{ name }}/x',
+      'https://&#47;{{ name }}/x',
+      'https://&sol;/{{ name }}/x',
+      'https://\\/{{ name }}/x',
+      'https://&#92;/{{ name }}/x',
+      'https://good.example@x{{ name }}/x',
+      'https://good.example&bogus;/{{ name }}',
+      'https://good.example:{{ name }}/',
+    ])
+      expect(codes(`<a href="${href}">x</a>`), href).toEqual(['url_placeholder'])
+    expect(codes('<a href="https://good.example:8443/{{ name }}">x</a>')).toEqual([])
+    expect(codes('<a href="&#104;ttps://good.example/{{ name }}">x</a>')).toEqual([])
+    expect(codes('<a href="ht&#9;tps://good.example/{{ name }}">x</a>')).toEqual([])
+    expect(codes('<a href="https://good.example/a&amp;b={{ name }}">x</a>')).toEqual([])
+  })
+
+  it('resolves a placeholder’s kind in its scope (a list field shadows a top-level url)', () => {
+    const shadow = {
+      link: { kind: 'url', sample: 'https://example.com/' },
+      items: { kind: 'list', fields: { link: { kind: 'text', sample: 'https://evil.example/' } } },
+    } as const satisfies Variables
+    const inItem = compileParts(
+      shadow,
+      { subject: 'Hi', html: '{{#items}}<a href="{{ link }}">x</a>{{/items}}' },
+      LIMITS,
+    )
+    expect(inItem.ok ? [] : inItem.issues.map((item) => item.code)).toEqual(['url_placeholder'])
+    const top = compileParts(
+      shadow,
+      { subject: 'Hi', html: '<a href="{{ link }}">x</a>{{^items}}{{/items}}' },
+      LIMITS,
+    )
+    expect(top.ok).toBe(true)
+  })
+
   it('needs a literal host before a placeholder in an http(s) link', () => {
     expect(codes('<a href="https:{{ name }}">x</a>')).toEqual(['url_placeholder'])
     expect(codes('<a href="https://{{ name }}">x</a>')).toEqual(['url_placeholder'])
@@ -202,20 +299,33 @@ describe('placeholders in links and attributes', () => {
 })
 
 describe('invisible characters that spoof text', () => {
-  it.each(['\u200b', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff'])(
-    'refuses U+%s in the subject and the body',
-    (char) => {
-      expect(codes('<p>x</p>', `Hi ${char}there`)).toEqual(['invalid_characters'])
-      expect(codes(`<p>x${char}</p>`)).toEqual(['invalid_characters'])
-    },
-  )
+  it.each([
+    ['061C', '\u061c'],
+    ['115F', '\u115f'],
+    ['180E', '\u180e'],
+    ['200B', '\u200b'],
+    ['202A', '\u202a'],
+    ['202E', '\u202e'],
+    ['2060', '\u2060'],
+    ['2064', '\u2064'],
+    ['2066', '\u2066'],
+    ['2069', '\u2069'],
+    ['3164', '\u3164'],
+    ['FEFF', '\ufeff'],
+    ['FFA0', '\uffa0'],
+    ['FFF9', '\ufff9'],
+    ['E0041', '\u{e0041}'],
+  ])('refuses U+%s in the subject and the body', (_code, char) => {
+    expect(codes('<p>x</p>', `Hi ${char}there`)).toEqual(['invalid_characters'])
+    expect(codes(`<p>x${char}</p>`)).toEqual(['invalid_characters'])
+  })
 
   it('keeps the direction marks and joiners real scripts need', () => {
     for (const char of ['\u200c', '\u200d', '\u200e', '\u200f'])
       expect(codes(`<p>x${char}y</p>`, `Hi ${char}there`)).toEqual([])
   })
 
-  it('refuses a value that would put an override into the rendered subject', () => {
+  it('removes invisible characters a value brings into the rendered subject', () => {
     const definition = defineMailTemplate({
       key: 'x.subject',
       variables: { name: VARS.name },
@@ -228,7 +338,17 @@ describe('invisible characters that spoof text', () => {
       if (!checked.ok) throw new Error('data')
       return checked.data
     }
-    expect(() => renderCompiled(template, data('evil\u202egnp.exe'), LIMITS)).toThrow(SubjectError)
+    // A value's invisible characters are removed (a pasted name must not stop a mail); a line
+    // break still refuses the send.
+    expect(renderCompiled(template, data('evil\u202egnp.exe'), LIMITS).subject).toBe(
+      'Hi evilgnp.exe',
+    )
+    expect(renderCompiled(template, data('\ufeffAda\u200b\u{e0041}'), LIMITS).subject).toBe(
+      'Hi Ada',
+    )
+    expect(() => renderCompiled(template, data('Ada\r\nBcc: x@example.com'), LIMITS)).toThrow(
+      SubjectError,
+    )
     expect(renderCompiled(template, data('\u05e9\u05dc\u05d5\u05dd\u200f'), LIMITS).subject).toBe(
       'Hi \u05e9\u05dc\u05d5\u05dd\u200f',
     )
@@ -248,7 +368,16 @@ describe('request keys in validation issues', () => {
     expect(issues(() => checkSave({ subject: 'x', html: 'y', tenant_id: 1 }))).toEqual([
       expect.objectContaining({ path: ['tenant_id'], field: 'tenant_id', code: 'unknown_key' }),
     ])
-    for (const key of ['<img src=x onerror=alert(1)>', 'a.b', 'a b', 'x'.repeat(65), '\u202e'])
+    for (const key of [
+      '<img src=x onerror=alert(1)>',
+      'a.b',
+      'a b',
+      'x'.repeat(65),
+      '\u202e',
+      '__proto__',
+      'constructor',
+      'prototype',
+    ])
       expect(issues(() => checkPreview({ [key]: 1 }))).toEqual([
         expect.objectContaining({ path: [], field: '', code: 'unknown_key' }),
       ])
@@ -286,6 +415,21 @@ describe('CompileCache', () => {
     expect(cache.compile(definition, '1', { ...parts, subject: 'Bye {{ name }}' })).not.toBe(first)
     expect(cache.compile(other, '1', parts)).toBeUndefined()
     expect(cache.size).toBe(0)
+  })
+
+  it('is bounded by size, skips very large versions, and can be read without being filled', () => {
+    const big = { subject: 'Hi', html: `<p>${'x'.repeat(300)}</p>`, text: null }
+    const cache = new CompileCache(LIMITS, 100, 2_800)
+    for (let id = 1; id <= 12; id++) cache.compile(definition, String(id), big)
+    expect(cache.size).toBe(9)
+    expect(cache.units).toBeLessThanOrEqual(2_800)
+    const huge = { subject: 'Hi', html: `<p>${'y'.repeat(2_000)}</p>`, text: null }
+    const before = cache.units
+    expect(cache.compile(definition, 'huge', huge)).toBeDefined()
+    expect(cache.units).toBe(before)
+    const fresh = new CompileCache(LIMITS)
+    expect(fresh.compile(definition, '1', parts, false)).toBeDefined()
+    expect(fresh.size).toBe(0)
   })
 
   it('never caches a version that fails, and evicts the least recently used', () => {

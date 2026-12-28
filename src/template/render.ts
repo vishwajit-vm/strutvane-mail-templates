@@ -6,13 +6,22 @@
  *   inserted as they are, and the caller sanitises the whole output afterwards.
  * - In the text part and the subject values are inserted as they are.
  * - Values are looked up in `Map`s of declared names only, so no template can reach a prototype.
- * - The output is bounded (`maxBytes`), and so is the work ({@link MAX_RENDER_STEPS} node visits),
- *   so neither a large output nor a loop that writes nothing can hold the event loop.
+ * - The output is bounded (`maxBytes`), and so is the work: one {@link RenderBudget} of node
+ *   visits and list-item iterations, shared by every part of a mail, so neither a large output
+ *   nor a loop that writes nothing can hold the event loop. {@link estimateSteps} gives the
+ *   worst case of a template at save time, so a saved template never runs out of budget.
  *
  * @module
  */
 import { escapeHtml } from '@strutvane/framework'
-import type { CheckedData, CheckedValue, ScalarValue } from '../variables.ts'
+import type {
+  CheckedData,
+  CheckedValue,
+  FieldVariable,
+  ScalarValue,
+  VariableSpec,
+  Variables,
+} from '../variables.ts'
 import type { PartMode } from './check.ts'
 import type { TemplateNode } from './parse.ts'
 
@@ -49,14 +58,74 @@ export interface RenderOptions {
    * sample values select.
    */
   readonly allBranches?: boolean
+  /** The mail's shared budget (default: a fresh one for this part alone). */
+  readonly budget?: RenderBudget
 }
 
 /**
- * The most nodes one render may visit (every node of every list item counts). The check refuses
- * nested lists, so a checked template needs at most items × tags steps; this is the backstop
- * for anything else.
+ * The most steps one mail may take: every node visited and every list item iterated, across the
+ * subject, HTML and text together (about a quarter of a second of work).
  */
-export const MAX_RENDER_STEPS = 1_000_000
+export const MAX_RENDER_STEPS = 250_000
+
+/**
+ * Steps left for a mail. One budget is shared by the parts of one mail.
+ *
+ * @example
+ * const budget = renderBudget()
+ * renderNodes(subject, data, { mode: 'subject', maxBytes, budget })
+ */
+export interface RenderBudget {
+  remaining: number
+}
+
+/**
+ * A fresh budget.
+ *
+ * @example
+ * renderBudget() // { remaining: MAX_RENDER_STEPS }
+ */
+export function renderBudget(steps: number = MAX_RENDER_STEPS): RenderBudget {
+  return { remaining: steps }
+}
+
+/**
+ * The most steps rendering `nodes` can take with lists of up to `maxListItems` items (the same
+ * count {@link renderNodes} takes from its budget). Names resolve like the check does.
+ *
+ * @example
+ * estimateSteps(nodes, variables, 200) // compare with MAX_RENDER_STEPS
+ */
+export function estimateSteps(
+  nodes: readonly TemplateNode[],
+  variables: Variables,
+  maxListItems: number,
+): number {
+  const lookup = (scopes: readonly SpecScope[], name: string) => {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const found = scopes[index]?.get(name)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  const cost = (list: readonly TemplateNode[], scopes: readonly SpecScope[]): number => {
+    let total = 0
+    for (const node of list) {
+      total += 1
+      if (node.kind !== 'section') continue
+      const spec = lookup(scopes, node.name)
+      if (spec !== undefined && spec.kind === 'list' && !node.inverted)
+        total +=
+          maxListItems *
+          (1 + cost(node.children, [...scopes, new Map(Object.entries(spec.fields))]))
+      else total += cost(node.children, scopes)
+    }
+    return total
+  }
+  return cost(nodes, [new Map(Object.entries(variables))])
+}
+
+type SpecScope = ReadonlyMap<string, VariableSpec | FieldVariable>
 
 type Scope = ReadonlyMap<string, CheckedValue | ScalarValue>
 
@@ -90,11 +159,14 @@ export function renderNodes(
     }
     throw new RenderError('unknown_variable', name)
   }
-  let steps = 0
+  const budget = options.budget ?? renderBudget()
+  const step = (): void => {
+    budget.remaining--
+    if (budget.remaining < 0) throw new RenderError('render_too_large')
+  }
   const walk = (list: readonly TemplateNode[]): void => {
     for (const node of list) {
-      steps++
-      if (steps > MAX_RENDER_STEPS) throw new RenderError('render_too_large')
+      step()
       if (node.kind === 'text') emit(node.value)
       else if (node.kind === 'variable') emit(valueText(lookup(node.name), node.name, options.mode))
       else if (node.kind === 'section') {
@@ -107,6 +179,7 @@ export function renderNodes(
           } else {
             const items = options.allBranches === true ? value.items.slice(0, 1) : value.items
             for (const item of items) {
+              step()
               scopes.push(item)
               try {
                 walk(node.children)

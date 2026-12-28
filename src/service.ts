@@ -167,6 +167,17 @@ export interface ResolvedTemplate {
   readonly version: number | null
 }
 
+/**
+ * Options of {@link MailTemplateService.resolve}.
+ *
+ * @example
+ * await service.resolve(welcome, 'en', { cache: false })
+ */
+export interface ResolveOptions {
+  /** Keep the compiled version for later sends (default true; previews pass false). */
+  readonly cache?: boolean
+}
+
 /** A rendered preview, and what it was rendered from. */
 export interface Preview extends RenderedMail {
   readonly locale: string
@@ -534,6 +545,7 @@ export class MailTemplateService {
   async resolve<TVariables extends Variables>(
     definition: MailTemplateDefinition<TVariables>,
     locale?: string,
+    options: ResolveOptions = {},
   ): Promise<ResolvedTemplate> {
     const chain = localeChain(locale ?? this.settings.defaultLocale, this.settings.fallbackLocale)
     const registered = this.registry.has(definition)
@@ -541,7 +553,7 @@ export class MailTemplateService {
     for (const candidate of chain) {
       if (database && editableLocale(this.settings, definition.defaults.keys(), candidate)) {
         try {
-          const custom = await this.#published(definition, candidate)
+          const custom = await this.#published(definition, candidate, options.cache ?? true)
           if (custom !== undefined) return custom
         } catch (error) {
           database = false
@@ -601,7 +613,8 @@ export class MailTemplateService {
     const definition = this.#editable(key, locale)
     const samples = sampleData(definition.variables)
     if (input.kind === 'current') {
-      const resolved = await this.resolve(definition, locale)
+      // Previews (and test mails) never fill the send cache: an editor can repeat them at will.
+      const resolved = await this.resolve(definition, locale, { cache: false })
       return {
         ...this.#renderForEditor(resolved.template, samples),
         locale: resolved.locale,
@@ -677,6 +690,7 @@ export class MailTemplateService {
   async #published<TVariables extends Variables>(
     definition: MailTemplateDefinition<TVariables>,
     locale: string,
+    store: boolean,
   ): Promise<ResolvedTemplate | undefined> {
     const template = await this.#templateRow(definition.key, locale)
     const published = template?.['published_version']
@@ -690,7 +704,7 @@ export class MailTemplateService {
     const compiled =
       row === undefined
         ? undefined
-        : this.#cache.compile(definition, String(row['id']), partsOf(row))
+        : this.#cache.compile(definition, String(row['id']), partsOf(row), store)
     if (compiled === undefined) {
       this.#deps
         .logger()
