@@ -40,7 +40,7 @@ export default defineConfig(() => ({
   defaultLocale: 'en',
   /** The last locale tried (every registered template needs a default in it). */
   fallbackLocale: 'en',
-  /** Locales teams may edit, for example ['en', 'de', 'pt-BR']; null allows any. */
+  /** Locales teams may edit, for example ['en', 'de', 'pt-BR']; null: those each template has a default in. */
   locales: null,
   /** Saved versions kept per template and locale (the oldest unpublished go first). */
   maxVersions: 50,
@@ -112,6 +112,8 @@ export default class MailTemplatePolicy {
   }
 
   sendTest(user: AuthUser | null, template: MailTemplate): boolean {
+    // template.to has a lower-case (punycode) domain. For example, only your own domain:
+    // return user !== null && (template.to ?? '').endsWith('@your-company.example')
     void user
     void template
     return false

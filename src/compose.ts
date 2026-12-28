@@ -55,14 +55,18 @@ export const MAX_SUBJECT = 255
 
 /**
  * Characters no part may contain: C0 controls (in the subject also tab and newlines), DEL, C1
- * controls, line and paragraph separators, and the private-use area (the placeholder check uses
- * private-use markers).
+ * controls, line and paragraph separators, the private-use area (the placeholder check uses
+ * private-use markers), and invisible characters that spoof text: zero-width space, the bidi
+ * embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) and the byte-order mark.
+ * The left-to-right and right-to-left marks (U+200E, U+200F) and the zero-width joiners
+ * (U+200C, U+200D) stay allowed: right-to-left languages, Indic scripts and emoji need them.
  */
 const BODY_FORBIDDEN =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\ue000-\uf8ff]/
-// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
-const SUBJECT_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ue000-\uf8ff]/
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b\u2028-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/
+const SUBJECT_FORBIDDEN =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
+  /[\u0000-\u001f\u007f-\u009f\u200b\u2028-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff]/
 
 /**
  * Check template parts against a set of variables; returns the compiled template, or every issue.

@@ -37,6 +37,8 @@ export interface RowQuery {
   whereIn(column: string, values: readonly unknown[]): RowQuery
   orderBy(column: string, direction: 'asc' | 'desc'): RowQuery
   limit(count: number): RowQuery
+  /** Fetch only these columns, as plain rows (read-only: never `save()` or `delete()` them). */
+  selectRows(...columns: string[]): RowQuery
   get(): Promise<MutableRow[]>
   first(): Promise<MutableRow | undefined>
   count(): Promise<number>

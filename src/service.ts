@@ -24,6 +24,7 @@
  * @module
  */
 import type { Logger } from '@strutvane/framework/contracts'
+import { CompileCache } from './compile-cache.ts'
 import {
   type CompiledTemplate,
   compileParts,
@@ -200,6 +201,7 @@ export class MailTemplateService {
   readonly settings: MailTemplatesSettings
   readonly registry: MailTemplateRegistry
   readonly #deps: ServiceDeps
+  readonly #cache: CompileCache
   #templatesModel: RowModel | undefined
   #versionsModel: RowModel | undefined
 
@@ -207,6 +209,7 @@ export class MailTemplateService {
     this.settings = settings
     this.registry = new MailTemplateRegistry(settings.fallbackLocale)
     this.#deps = deps
+    this.#cache = new CompileCache(settings)
   }
 
   /** The model classes, made on first use (a service that never touches the database makes none). */
@@ -297,7 +300,11 @@ export class MailTemplateService {
     const size = pageSize(options.limit)
     const template = await this.#templateRow(key, locale)
     if (template === undefined) return { data: [], hasMore: false, nextCursor: undefined, size }
-    let query = this.#versions.query().where('template_id', template['id'])
+    // Lists never load the bodies (up to maxTemplateBytes each): one version() call does.
+    let query = this.#versions
+      .query()
+      .selectRows(...META_COLUMNS)
+      .where('template_id', template['id'])
     if (options.cursor !== undefined) query = query.where('version', '<', options.cursor)
     const rows = await query
       .orderBy('version', 'desc')
@@ -390,7 +397,15 @@ export class MailTemplateService {
       const compiled = compileParts(definition.variables, partsOf(row), this.settings)
       if (!compiled.ok) throw invalid(compiled.issues)
       Object.assign(template, { published_version: version })
+      // The UPDATE above locks the template row until commit; a save that pruned this version
+      // in the meantime has committed by now, so check the row is still there.
       await template.save()
+      const still = await this.#versions
+        .query()
+        .where('template_id', template['id'])
+        .where('version', version)
+        .count()
+      if (still === 0) throw new MailTemplatesError('mail_templates_not_found')
       return stateOf(definition, locale, template)
     })
   }
@@ -447,7 +462,7 @@ export class MailTemplateService {
     let exhausted = false
     while (out.length <= size && scanned < MAX_SCAN) {
       const batchSize = Math.min(200, MAX_SCAN - scanned)
-      let versions = this.#versions.query()
+      let versions = this.#versions.query().selectRows('id', 'template_id', ...META_COLUMNS)
       if (templateIds !== undefined) versions = versions.whereIn('template_id', templateIds)
       if (cursor !== undefined) versions = versions.where('id', '<', cursor)
       const rows = await versions.orderBy('id', 'desc').limit(batchSize).get()
@@ -524,7 +539,7 @@ export class MailTemplateService {
     const registered = this.registry.has(definition)
     let database = registered
     for (const candidate of chain) {
-      if (database && editableLocale(this.settings, candidate)) {
+      if (database && editableLocale(this.settings, definition.defaults.keys(), candidate)) {
         try {
           const custom = await this.#published(definition, candidate)
           if (custom !== undefined) return custom
@@ -675,8 +690,8 @@ export class MailTemplateService {
     const compiled =
       row === undefined
         ? undefined
-        : compileParts(definition.variables, partsOf(row), this.settings)
-    if (compiled === undefined || !compiled.ok) {
+        : this.#cache.compile(definition, String(row['id']), partsOf(row))
+    if (compiled === undefined) {
       this.#deps
         .logger()
         .warn(
@@ -690,7 +705,7 @@ export class MailTemplateService {
         )
       return undefined
     }
-    return { template: compiled.template, locale, source: 'custom', version }
+    return { template: compiled, locale, source: 'custom', version }
   }
 
   #definition(key: string): MailTemplateDefinition {
@@ -701,7 +716,7 @@ export class MailTemplateService {
 
   #editable(key: string, locale: string): MailTemplateDefinition {
     const definition = this.#definition(key)
-    if (!editableLocale(this.settings, locale))
+    if (!editableLocale(this.settings, definition.defaults.keys(), locale))
       throw new MailTemplatesError('mail_templates_not_found')
     return definition
   }
@@ -710,7 +725,7 @@ export class MailTemplateService {
     const own = new Map<string, MutableRow>()
     for (const row of rows) if (row['key'] === definition.key) own.set(String(row['locale']), row)
     const locales = [...new Set([...definition.defaults.keys(), ...own.keys()])]
-      .filter((locale) => editableLocale(this.settings, locale))
+      .filter((locale) => editableLocale(this.settings, definition.defaults.keys(), locale))
       .sort()
     return {
       key: definition.key,
@@ -763,7 +778,10 @@ export class MailTemplateService {
     const total = await this.#versions.query().where('template_id', template['id']).count()
     const excess = total - this.settings.maxVersions
     if (excess <= 0) return
-    const published = template['published_version']
+    // Re-read: this save's UPDATE holds the row lock, so a publish that committed before it is
+    // seen here, and one that comes after re-checks that its version still exists.
+    const fresh = await this.#templates.query().where('id', template['id']).first()
+    const published = (fresh ?? template)['published_version']
     const latest = numberOf(template['latest_version'])
     const oldest = await this.#versions
       .query()
@@ -785,6 +803,9 @@ export class MailTemplateService {
     }
   }
 }
+
+/** The version columns a list shows (no bodies). */
+const META_COLUMNS: readonly string[] = ['version', 'subject', 'author_id', 'created_at']
 
 function conflict(): MailTemplatesError {
   return new MailTemplatesError('mail_templates_conflict')

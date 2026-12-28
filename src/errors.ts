@@ -143,6 +143,10 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
     'The variable :name (line :line, column :column) is a list or a yes/no value: use it as {{#:name}}…{{/:name}}.',
   not_a_section:
     'The variable :name (line :line, column :column) is not a list or a yes/no value, so it cannot open a section.',
+  nested_list:
+    'The list :name (line :line, column :column) opens inside another list; lists cannot be nested.',
+  html_in_attribute:
+    'The variable :name (line :line, column :column) holds HTML and cannot stand inside an attribute.',
   html_in_text:
     'The variable :name (line :line, column :column) holds HTML and can only be used in the HTML part.',
   unclosed_section: 'The section :name opened at line :line, column :column is never closed.',
@@ -154,7 +158,7 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   placeholder_position:
     'The tag at line :line, column :column stands inside an HTML tag; placeholders may only stand in text or in a quoted attribute value.',
   url_placeholder:
-    'The link at line :line, column :column must start with https://, http://, mailto: or a url variable.',
+    'The link at line :line, column :column must start with a full https:// or http:// address (scheme, host and a /, ? or #), mailto:, cid:, # or a url variable.',
   unsafe_html: 'The HTML contains :item, which is not allowed and would be removed.',
   render_too_large: 'The rendered :attribute would be larger than :max bytes.',
   subject_too_long: 'The rendered subject may have at most :max characters.',

@@ -29,7 +29,11 @@ export const DEFAULT_PATH = '/api/_mail-templates'
 export interface MailTemplatesSettings extends PartLimits {
   readonly defaultLocale: string
   readonly fallbackLocale: string
-  /** Locales teams may edit; `null` allows any well-formed tag. */
+  /**
+   * Locales teams may edit; `null` allows the locales each template has a code default in. Why
+   * not any well-formed tag: every (key, locale) keeps up to `maxVersions` versions, so an open
+   * set would let one editor store without bound by inventing locales.
+   */
   readonly locales: readonly string[] | null
   readonly maxVersions: number
   readonly maxListItems: number
@@ -98,13 +102,21 @@ export function resolveSettings(input: unknown): MailTemplatesSettings {
 }
 
 /**
- * May teams edit this locale under these settings?
+ * May teams edit this locale of a template under these settings? With `locales: null`, only the
+ * locales the template has a code default in; otherwise the listed ones.
  *
  * @example
- * editableLocale(settings, 'de') // true when locales is null or includes 'de'
+ * editableLocale(settings, ['en', 'de'], 'de') // true when locales is null or includes 'de'
  */
-export function editableLocale(settings: MailTemplatesSettings, value: string): boolean {
-  return isLocale(value) && (settings.locales === null || settings.locales.includes(value))
+export function editableLocale(
+  settings: MailTemplatesSettings,
+  defaults: Iterable<string>,
+  value: string,
+): boolean {
+  if (!isLocale(value)) return false
+  if (settings.locales !== null) return settings.locales.includes(value)
+  for (const locale of defaults) if (locale === value) return true
+  return false
 }
 
 function locale(raw: unknown, name: string): string {

@@ -11,6 +11,8 @@ Design and every rule's reason: hub RFC-0036. This page is the short version for
 | `{{#trial}}…{{/trial}}` / `{{^trial}}…{{/trial}}` | a `boolean`: show when true / when false |
 | `{{! note }}` | a comment, never rendered |
 
+A list section can't open inside another list section (`nested_list`): list fields are plain values, and repeating a list per item of a list multiplies the work of every send.
+
 Nothing else: no expressions, helpers, partials, triple braces, dotted paths or delimiter changes. A tag that isn't one of these is a save error with its line and column. A variable that isn't declared is an error, and names like `constructor` or `__proto__` can never be declared.
 
 Kinds:
@@ -26,9 +28,13 @@ Kinds:
 
 ## Where placeholders may stand in HTML
 
-In text and inside quoted attribute values. Never in a tag or attribute name, an unquoted value, a `style` attribute, or directly after `<`. An `href` or `src` must start with a literal `https:`, `http:`, `mailto:`, `cid:` or `#`, or with a `url` variable.
+In text and inside quoted attribute values. Never in a tag or attribute name, an unquoted value, a `style` attribute, or directly after `<`; an `html` variable never inside an attribute. An `href` or `src` with a placeholder must start with a `url` variable, or with a literal that fixes where it points: `https://host/` (scheme, host and a `/`, `?` or `#`), `mailto:`, `cid:` or `#`. So `href="https://example.com/orders/{{ id }}"` is fine, `href="https:{{ x }}"` is not (the value would choose the host).
+
+A closing tag that closes nothing, and elements nested deeper than 256, are reported like any other removed markup, so the save is refused.
 
 ## Which wording is sent
+
+Teams edit only allowed locales: with `locales: null` (the default), the locales the template has a code default in; with a list, those. Every (key, locale) keeps up to `maxVersions` versions, so the set is bounded.
 
 For each locale in the chain (the mailable's locale, its language, `defaultLocale`, `fallbackLocale`): the team's published version, then your code default. A database error never stops a mail: the package logs a warning (the error's name only) and uses your default.
 
@@ -44,7 +50,7 @@ For each locale in the chain (the mailable's locale, its language, `defaultLocal
 | `POST /{key}/{locale}/preview` `{}` / `{ version }` / `{ subject, html, text? }` | `view`; renders with the sample data |
 | `POST /{key}/{locale}/publish` `{ version }` | `publish` (rollback = an older version) |
 | `POST /{key}/{locale}/unpublish` | `publish` (back to the code default) |
-| `POST /{key}/{locale}/test` `{ to, version? }` | `view` and `sendTest` (which sees `to`); rate-limited per user |
+| `POST /{key}/{locale}/test` `{ to, version? }` | `view` and `sendTest` (which sees `to`, with the domain lower-cased and in punycode); rate-limited per user |
 | `GET /history?cursor=&limit=&key=&locale=&published=` | `viewAny`; entries the user may `view` |
 | `GET /history/{id}` | `view` on its key |
 

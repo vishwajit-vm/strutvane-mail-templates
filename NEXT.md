@@ -6,6 +6,7 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 
 - Scaffold: synced library files (tooling `origin/main`, through a temporary manifest target: this repo is not a target in tooling's `manifest.json` yet), package.json with the `strutvane` block, a `minor` changeset.
 - Implementation per RFC-0036 (`src/`): definitions and registry, the template engine (parse, check, render), the HTML tokenizer and allowlist sanitiser, placeholder position rules, parts compilation, the service (versions, publish, rollback, unpublish, history, resolution with locale chain), `TemplatedMailable`, the JSON API with policies and rate limit, screens, provider, installer.
+- Security review (security-reviewer agent): every finding fixed with a regression test for its class (`test/dos-and-hardening.test.ts`, `test/service.test.ts`).
 - Tests (*agent-reported* until the coordinator re-runs them): 11 files, unit, attack-style, fuzz (parse5 as the reference parser), SQLite + PGlite, RLS as a runtime role, HTTP through a real app, installer through the devkit kit, type-level.
 - README, `docs/usage.md`, `docs/threat-model.md`.
 
@@ -16,6 +17,13 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 - A placeholder directly after `<` or `</` is refused (`placeholder_position`).
 - `mail_template_versions` uses `t.timestamps()` (`created_at` and `updated_at`), not `created_at` only.
 - `GET /history` also takes `published=true|false`.
+- `locales: null` means the locales each template has a code default in (not any well-formed tag): bounded storage.
+- A list section inside a list section is refused (`nested_list`); renders have a 1,000,000-step budget.
+- An `html` variable inside an attribute is refused (`html_in_attribute`); an http(s) link with a placeholder must fix its host first (`https://host/`).
+- A closing tag that closes nothing, and nesting deeper than 256, are reported by the sanitiser (save refused).
+- Zero-width space, bidi embeddings/overrides/isolates and U+FEFF are refused in every part.
+- The test recipient's domain is lower-cased and punycode-encoded before the policy sees it.
+- Lists (versions, history) never load bodies; compiled published versions are cached (bounded LRU, verified against the stored parts).
 
 ## Framework gaps (RFC-0036 §10)
 

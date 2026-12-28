@@ -47,7 +47,7 @@ const save = (
 
 describe.each<EngineName>(['sqlite', 'pglite'])('service on %s', (engine) => {
   it('saves versions, publishes, rolls back and unpublishes', async () => {
-    const t = await mailApp({ engine })
+    const t = await mailApp({ engine, settings: { locales: ['en', 'de', 'fr'] } })
     await t.as(undefined, async (service) => {
       const first = await save(service, PARTS, { baseVersion: 0 })
       expect(first).toMatchObject({
@@ -183,7 +183,7 @@ describe.each<EngineName>(['sqlite', 'pglite'])('service on %s', (engine) => {
   })
 
   it('lists and shows templates with their states', async () => {
-    const t = await mailApp({ engine })
+    const t = await mailApp({ engine, settings: { locales: ['en', 'de', 'fr'] } })
     await t.as(undefined, async (service) => {
       await save(service, PARTS, { publish: true })
       await service.save(
@@ -279,7 +279,7 @@ describe.each<EngineName>(['sqlite', 'pglite'])('service on %s', (engine) => {
   })
 
   it('resolves through the locale chain: team version, then default, per locale', async () => {
-    const t = await mailApp({ engine })
+    const t = await mailApp({ engine, settings: { locales: ['en', 'de', 'de-AT', 'fr'] } })
     await t.as(undefined, async (service) => {
       expect(await service.resolve(welcome, 'de-AT')).toMatchObject({
         locale: 'de',
@@ -437,6 +437,66 @@ describe('resolution when the database fails', () => {
       expect(() =>
         service.render(welcome, resolved, { ...WELCOME_DATA, name: 'x'.repeat(300) }),
       ).toThrow(/longer than 255/)
+    })
+  })
+})
+
+describe('locales teams may edit', () => {
+  it('with locales: null, only the locales a template has a code default in (bounded storage)', async () => {
+    const t = await mailApp()
+    await t.as(undefined, async (service) => {
+      for (const locale of ['fr', 'zzz', 'en-x-aaaa'])
+        await expect(
+          service.save(
+            'account.welcome',
+            locale,
+            { parts: PARTS, baseVersion: undefined, publish: false },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: 'mail_templates_not_found' })
+      await expect(
+        service.save(
+          'account.welcome',
+          'de',
+          { parts: PARTS, baseVersion: undefined, publish: false },
+          null,
+        ),
+      ).resolves.toMatchObject({ version: 1 })
+      expect(await t.raw(sql`SELECT locale FROM mail_templates`)).toEqual([{ locale: 'de' }])
+    })
+  })
+})
+
+describe('a publish racing a prune', () => {
+  it('refuses to publish a version deleted after it was read, and prune never deletes the published one', async () => {
+    const t = await mailApp({ settings: { maxVersions: 2 } })
+    await t.as(undefined, async (service) => {
+      await service.save(
+        'account.welcome',
+        'en',
+        { parts: PARTS, baseVersion: undefined, publish: true },
+        null,
+      )
+      await service.save(
+        'account.welcome',
+        'en',
+        { parts: PARTS, baseVersion: undefined, publish: false },
+        null,
+      )
+      // Someone published v1 behind this save's back: the prune re-reads and keeps it.
+      await t.raw(sql`UPDATE mail_templates SET published_version = 1`)
+      await service.save(
+        'account.welcome',
+        'en',
+        { parts: PARTS, baseVersion: undefined, publish: false },
+        null,
+      )
+      const versions = await t.raw(sql`SELECT version FROM mail_template_versions ORDER BY version`)
+      expect(versions.map((row) => Number(row['version']))).toEqual([1, 3])
+      await t.raw(sql`DELETE FROM mail_template_versions WHERE version = 1`)
+      await expect(service.publish('account.welcome', 'en', 1)).rejects.toMatchObject({
+        code: 'mail_templates_not_found',
+      })
     })
   })
 })

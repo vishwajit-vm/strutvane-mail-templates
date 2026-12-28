@@ -61,10 +61,14 @@ describe('resolveSettings', () => {
       routes: false,
     })
     expect(settings.locales).toEqual(['en', 'de', 'pt-BR'])
-    expect(editableLocale(settings, 'de')).toBe(true)
-    expect(editableLocale(settings, 'fr')).toBe(false)
-    expect(editableLocale(resolveSettings({}), 'fr')).toBe(true)
-    expect(editableLocale(resolveSettings({}), 'not a locale')).toBe(false)
+    expect(editableLocale(settings, ['en'], 'de')).toBe(true)
+    expect(editableLocale(settings, ['fr'], 'fr')).toBe(false)
+    // locales: null allows the locales a template has a code default in, nothing else (bounded
+    // storage: an editor can't invent locales to keep versions without limit).
+    expect(editableLocale(resolveSettings({}), ['en', 'fr'], 'fr')).toBe(true)
+    expect(editableLocale(resolveSettings({}), ['en'], 'fr')).toBe(false)
+    expect(editableLocale(resolveSettings({}), ['en'], 'zzz')).toBe(false)
+    expect(editableLocale(resolveSettings({}), ['not a locale'], 'not a locale')).toBe(false)
   })
 
   it.each([

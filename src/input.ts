@@ -130,13 +130,33 @@ export function checkPreview(body: unknown): PreviewInput {
 export function checkTest(body: unknown): TestInput {
   const record = object(body)
   const issues = unknown(record, ['to', 'version'])
-  const to = record['to']
-  if (to === undefined) issues.push(issue(['to'], 'required', {}, 'to'))
-  else if (typeof to !== 'string' || to.length > MAX_ADDRESS || !isValidAddress(to))
-    issues.push(issue(['to'], 'invalid_email', {}, 'to'))
+  const raw = record['to']
+  const to =
+    typeof raw === 'string' && raw.length <= MAX_ADDRESS ? normalizeAddress(raw) : undefined
+  if (raw === undefined) issues.push(issue(['to'], 'required', {}, 'to'))
+  else if (to === undefined) issues.push(issue(['to'], 'invalid_email', {}, 'to'))
   const version = optionalVersion(record['version'], 'version', issues, false)
-  if (issues.length > 0 || typeof to !== 'string') throw invalid(issues)
+  if (issues.length > 0 || to === undefined) throw invalid(issues)
   return { to, version }
+}
+
+/**
+ * One plain address with its domain lower-cased and in punycode (`Ada@Exämple.COM` →
+ * `Ada@xn--exmple-cua.com`), or `undefined` when it isn't one. The policy, the mailer and the
+ * answer all see this form, so a policy comparing strings can't be passed by case or Unicode.
+ */
+function normalizeAddress(value: string): string | undefined {
+  if (!isValidAddress(value)) return undefined
+  const at = value.lastIndexOf('@')
+  if (at <= 0) return undefined
+  let domain: string
+  try {
+    domain = new URL(`http://${value.slice(at + 1)}`).hostname
+  } catch {
+    return undefined
+  }
+  const normalized = `${value.slice(0, at)}@${domain}`
+  return isValidAddress(normalized) ? normalized : undefined
 }
 
 function object(body: unknown): Readonly<Record<string, unknown>> {
@@ -145,13 +165,18 @@ function object(body: unknown): Readonly<Record<string, unknown>> {
   return body as Readonly<Record<string, unknown>>
 }
 
+/** A request key safe to echo back in an issue: an identifier of at most 64 characters. */
+const ECHOABLE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
 function unknown(
   record: Readonly<Record<string, unknown>>,
   allowed: readonly string[],
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   for (const key of Object.keys(record))
-    if (!allowed.includes(key)) issues.push(issue([key.slice(0, 64)], 'unknown_key'))
+    if (!allowed.includes(key))
+      // Only a key that looks like a field name is echoed; anything else is reported without it.
+      issues.push(issue(ECHOABLE_KEY.test(key) ? [key] : [], 'unknown_key'))
   return issues
 }
 

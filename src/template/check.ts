@@ -7,7 +7,10 @@
  *   top-level variables (`unknown_variable`);
  * - `{{ name }}` may not name a list or a yes/no value (`section_only`);
  * - a section may only open on a list or a yes/no value (`not_a_section`);
- * - an `html` variable may only stand in the HTML part (`html_in_text`).
+ * - an `html` variable may only stand in the HTML part (`html_in_text`);
+ * - a list section may not open inside another list section (`nested_list`): list fields are
+ *   plain values, so it could only repeat a top-level list once per item, which multiplies the
+ *   work of a render by the list's length per level.
  *
  * @module
  */
@@ -49,7 +52,7 @@ export function checkTemplate(
     }
     return undefined
   }
-  const walk = (list: readonly TemplateNode[], scopes: readonly Scope[]): void => {
+  const walk = (list: readonly TemplateNode[], scopes: readonly Scope[], inList = false): void => {
     for (const node of list) {
       if (node.kind === 'variable') {
         const spec = lookup(scopes, node.name)
@@ -62,17 +65,16 @@ export function checkTemplate(
         const spec = lookup(scopes, node.name)
         if (spec === undefined) {
           report(node.offset, 'unknown_variable', node.name)
-          walk(node.children, scopes)
+          walk(node.children, scopes, inList)
         } else if (spec.kind === 'list') {
+          if (!node.inverted && inList) report(node.offset, 'nested_list', node.name)
           // Inverted list sections ("no items") see no item, so no fields come into scope.
-          walk(
-            node.children,
-            node.inverted ? scopes : [...scopes, new Map(Object.entries(spec.fields))],
-          )
-        } else if (spec.kind === 'boolean') walk(node.children, scopes)
+          if (node.inverted) walk(node.children, scopes, inList)
+          else walk(node.children, [...scopes, new Map(Object.entries(spec.fields))], true)
+        } else if (spec.kind === 'boolean') walk(node.children, scopes, inList)
         else {
           report(node.offset, 'not_a_section', node.name)
-          walk(node.children, scopes)
+          walk(node.children, scopes, inList)
         }
       }
     }

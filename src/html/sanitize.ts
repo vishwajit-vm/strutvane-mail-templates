@@ -145,6 +145,12 @@ export const IMAGE_SCHEMES: ReadonlySet<string> = new Set(['https', 'http', 'cid
 /** The longest URL kept. */
 const MAX_URL = 2048
 
+/**
+ * The deepest nesting kept. Deeper elements are removed (and reported, so a save is refused):
+ * real mail layouts nest a few dozen levels, and a bound keeps every end tag's search short.
+ */
+export const MAX_NESTING = 256
+
 /** The most removed items reported. */
 export const MAX_REMOVED = 20
 
@@ -170,7 +176,7 @@ export function sanitizeHtml(input: string): SanitizeResult {
   const remove = (item: string): void => {
     if (removed.size < MAX_REMOVED) removed.add(item)
   }
-  const open: string[] = []
+  const stack: OpenStack = { names: [], counts: new Map() }
   // While inside a dropped subtree: its name and how many same-named elements are open in it.
   let dropping: { readonly name: string; depth: number } | undefined
   for (const token of tokenize(input)) {
@@ -193,23 +199,32 @@ export function sanitizeHtml(input: string): SanitizeResult {
       case 'rawtext':
         break
       case 'start':
-        handleStart(token, out, open, remove, (name) => {
+        handleStart(token, out, stack, remove, (name) => {
           dropping = { name, depth: 1 }
         })
         break
       case 'end':
-        handleEnd(token.name, out, open)
+        handleEnd(token.name, out, stack, remove)
         break
     }
   }
-  for (let index = open.length - 1; index >= 0; index--) out.push(`</${open[index]}>`)
+  for (let index = stack.names.length - 1; index >= 0; index--) out.push(`</${stack.names[index]}>`)
   return { html: out.join(''), removed: [...removed] }
+}
+
+/**
+ * The open elements, and how many of each name are open: an end tag that closes nothing is
+ * answered from the count in O(1) instead of searching the whole stack.
+ */
+interface OpenStack {
+  readonly names: string[]
+  readonly counts: Map<string, number>
 }
 
 function handleStart(
   token: Extract<HtmlToken, { type: 'start' }>,
   out: string[],
-  open: string[],
+  stack: OpenStack,
   remove: (item: string) => void,
   drop: (name: string) => void,
 ): void {
@@ -218,6 +233,11 @@ function handleStart(
     remove(itemName(name))
     if (DROPPED_SUBTREES.has(name) && !VOID_ELEMENTS.has(name)) drop(name)
     // Raw-text elements (script, style…): the tokenizer already skipped their content.
+    return
+  }
+  const isVoid = VOID_ELEMENTS.has(name)
+  if (!isVoid && stack.names.length >= MAX_NESTING) {
+    remove(`elements nested deeper than ${MAX_NESTING}`)
     return
   }
   let tag = `<${name}`
@@ -234,14 +254,32 @@ function handleStart(
   // A link opening a new window must not get a handle on the opener.
   if (blank) tag += ' rel="noopener noreferrer"'
   out.push(`${tag}>`)
-  if (!VOID_ELEMENTS.has(name)) open.push(name)
+  if (!isVoid) {
+    stack.names.push(name)
+    stack.counts.set(name, (stack.counts.get(name) ?? 0) + 1)
+  }
 }
 
-function handleEnd(name: string, out: string[], open: string[]): void {
+function handleEnd(
+  name: string,
+  out: string[],
+  stack: OpenStack,
+  remove: (item: string) => void,
+): void {
   if (!ALLOWED_ELEMENTS.has(name) || VOID_ELEMENTS.has(name)) return
-  const at = open.lastIndexOf(name)
-  if (at === -1) return
-  while (open.length > at) out.push(`</${open.pop() ?? name}>`)
+  if ((stack.counts.get(name) ?? 0) === 0) {
+    // Closes nothing: dropped, and reported so the editor sees the broken markup.
+    remove(`</${itemName(name)}>`)
+    return
+  }
+  // The stack is at most MAX_NESTING deep; every element popped here is closed exactly once.
+  for (;;) {
+    const top = stack.names.pop()
+    if (top === undefined) return
+    stack.counts.set(top, (stack.counts.get(top) ?? 1) - 1)
+    out.push(`</${top}>`)
+    if (top === name) return
+  }
 }
 
 /** The value to write for an attribute, or `undefined` to remove it. */
@@ -275,8 +313,9 @@ export function safeUrl(
   schemes: ReadonlySet<string>,
   fragments: boolean,
 ): string | undefined {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this strips.
-  const value = raw.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
+  // Refused before any regex: a long run of spaces would make the trim below costly.
+  if (raw.length > MAX_URL * 2) return undefined
+  const value = trimControl(raw.replace(/[\t\n\r]/g, ''))
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
   if (value === '' || value.length > MAX_URL || /[\u0000-\u001f\u007f]/.test(value))
     return undefined
@@ -291,6 +330,15 @@ export function safeUrl(
     }
   }
   return value
+}
+
+/** Remove C0 controls and spaces from both ends (a loop: a regex here backtracks on long runs). */
+function trimControl(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) <= 0x20) start++
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--
+  return value.slice(start, end)
 }
 
 /** A name for the removed list: our identifier pattern, else `other` (never raw input). */

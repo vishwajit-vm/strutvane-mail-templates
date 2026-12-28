@@ -1,8 +1,11 @@
 /**
  * Where template tags may stand in the HTML part (RFC-0036 §5): in text, or inside a quoted
  * attribute value. Never in a tag or attribute name (nor right after a `<`), an unquoted value or
- * `style`; and an
- * `href`/`src` must start with a literal allowed scheme or with a `url` variable.
+ * `style`; an `html` variable never inside an attribute (`html_in_attribute`: its markup would
+ * be escaped into the attribute at best); and an `href`/`src` with a placeholder must start with
+ * a `url` variable or a literal that fixes where it points: `https://host/` (scheme, host and a
+ * `/`, `?` or `#`), `mailto:`, `cid:` or `#`. A bare `https:` is not enough: the value after it
+ * (`//evil.example/`) would choose the host.
  *
  * **Why check this, when the output is sanitised anyway?** The sanitiser keeps the output safe
  * whatever the values are; this check keeps the *template* meaningful: a value that could add an
@@ -26,8 +29,11 @@ const MARKER = /([\uE000\uE002])([0-9]+)\uE001/g
 /** Attributes whose value is a URL. */
 const URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src'])
 
-/** Literal starts an URL attribute may have. */
-const URL_START = /^(?:https:|http:|mailto:|cid:|#)/i
+/**
+ * Literal starts that fix where a URL attribute points, before its first placeholder: an http(s)
+ * URL up to the end of its host, or a scheme whose target the template can't move elsewhere.
+ */
+const URL_START = /^(?:https?:\/\/[^/?#\s\uE000-\uE002]+[/?#]|mailto:|cid:|#)/i
 
 interface Marked {
   readonly offset: number
@@ -70,7 +76,11 @@ export function checkPlaceholders(
   const report = (index: number, code: string): void => {
     const at = marks[index]
     if (at !== undefined && problems.length < 20)
-      problems.push({ code, ...lineColumn(source, at.offset) })
+      problems.push({
+        code,
+        ...lineColumn(source, at.offset),
+        ...(code === 'html_in_attribute' && at.variable !== undefined ? { name: at.variable } : {}),
+      })
   }
   const firstMark = (text: string): number | undefined => {
     const match = new RegExp(MARKER.source).exec(text)
@@ -104,6 +114,14 @@ export function checkPlaceholders(
       const structural = all.find((match) => match[1] === '\uE002')
       if (structural !== undefined) {
         report(Number(structural[2]), 'placeholder_position')
+        continue
+      }
+      const htmlMark = all.find((match) => {
+        const name = marks[Number(match[2])]?.variable
+        return name !== undefined && lookupKind(variables, name) === 'html'
+      })
+      if (htmlMark !== undefined) {
+        report(Number(htmlMark[2]), 'html_in_attribute')
         continue
       }
       if (URL_ATTRIBUTES.has(attribute.name)) {

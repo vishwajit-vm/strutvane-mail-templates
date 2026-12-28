@@ -6,7 +6,8 @@
  *   inserted as they are, and the caller sanitises the whole output afterwards.
  * - In the text part and the subject values are inserted as they are.
  * - Values are looked up in `Map`s of declared names only, so no template can reach a prototype.
- * - The output is bounded (`maxBytes`), so a list inside a list can't exhaust memory.
+ * - The output is bounded (`maxBytes`), and so is the work ({@link MAX_RENDER_STEPS} node visits),
+ *   so neither a large output nor a loop that writes nothing can hold the event loop.
  *
  * @module
  */
@@ -50,6 +51,13 @@ export interface RenderOptions {
   readonly allBranches?: boolean
 }
 
+/**
+ * The most nodes one render may visit (every node of every list item counts). The check refuses
+ * nested lists, so a checked template needs at most items × tags steps; this is the backstop
+ * for anything else.
+ */
+export const MAX_RENDER_STEPS = 1_000_000
+
 type Scope = ReadonlyMap<string, CheckedValue | ScalarValue>
 
 /**
@@ -73,36 +81,45 @@ export function renderNodes(
     if (bytes > options.maxBytes) throw new RenderError('render_too_large')
     chunks.push(text)
   }
-  const lookup = (scopes: readonly Scope[], name: string): CheckedValue | ScalarValue => {
+  // One mutable stack of scopes (pushed per list item, popped after): no copy per item.
+  const scopes: Scope[] = [data]
+  const lookup = (name: string): CheckedValue | ScalarValue => {
     for (let index = scopes.length - 1; index >= 0; index--) {
       const found = scopes[index]?.get(name)
       if (found !== undefined) return found
     }
     throw new RenderError('unknown_variable', name)
   }
-  const walk = (list: readonly TemplateNode[], scopes: readonly Scope[]): void => {
+  let steps = 0
+  const walk = (list: readonly TemplateNode[]): void => {
     for (const node of list) {
+      steps++
+      if (steps > MAX_RENDER_STEPS) throw new RenderError('render_too_large')
       if (node.kind === 'text') emit(node.value)
-      else if (node.kind === 'variable')
-        emit(valueText(lookup(scopes, node.name), node.name, options.mode))
+      else if (node.kind === 'variable') emit(valueText(lookup(node.name), node.name, options.mode))
       else if (node.kind === 'section') {
-        const value = lookup(scopes, node.name)
+        const value = lookup(node.name)
         if (value.kind === 'boolean') {
-          if (options.allBranches === true || value.value !== node.inverted)
-            walk(node.children, scopes)
+          if (options.allBranches === true || value.value !== node.inverted) walk(node.children)
         } else if (value.kind === 'list') {
           if (node.inverted) {
-            if (options.allBranches === true || value.items.length === 0)
-              walk(node.children, scopes)
+            if (options.allBranches === true || value.items.length === 0) walk(node.children)
           } else {
             const items = options.allBranches === true ? value.items.slice(0, 1) : value.items
-            for (const item of items) walk(node.children, [...scopes, item])
+            for (const item of items) {
+              scopes.push(item)
+              try {
+                walk(node.children)
+              } finally {
+                scopes.pop()
+              }
+            }
           }
         } else throw new RenderError('invalid_value', node.name)
       }
     }
   }
-  walk(nodes, [data])
+  walk(nodes)
   return chunks.join('')
 }
 

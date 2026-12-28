@@ -150,11 +150,15 @@ function commentEnd(source: string, from: number): number {
   // `<!-->` and `<!--->` close at once.
   if (source.startsWith('>', from)) return from + 1
   if (source.startsWith('->', from)) return from + 2
-  const dashes = source.indexOf('-->', from)
-  const bang = source.indexOf('--!>', from)
-  if (dashes === -1 && bang === -1) return source.length
-  if (bang !== -1 && (dashes === -1 || bang < dashes)) return bang + 4
-  return dashes + 3
+  // One forward scan for `--`: searching `-->` and `--!>` separately from `from` would scan to
+  // the end of the input for every comment that uses only one of them (quadratic).
+  let at = source.indexOf('--', from)
+  while (at !== -1) {
+    if (source.startsWith('-->', at)) return at + 3
+    if (source.startsWith('--!>', at)) return at + 4
+    at = source.indexOf('--', at + 1)
+  }
+  return source.length
 }
 
 /** A bogus comment (`<!doctype …>`, `<?…>`, `</3>`) ends at the next `>`. */
