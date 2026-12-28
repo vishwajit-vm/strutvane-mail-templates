@@ -1,0 +1,350 @@
+/**
+ * Small units: settings, names, request bodies, query strings, errors, the test-mail limiter,
+ * screens and the code rules every source file obeys (no eval, no `new Function`, no `console`).
+ */
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  invalid,
+  issue,
+  isTenantRequired,
+  isUniqueViolation,
+  MailTemplatesError,
+  PROBLEMS,
+} from '../src/errors.ts'
+import { parseHistoryQuery, parseNoQuery, parseVersionsQuery } from '../src/http/query.ts'
+import { problem, problemFrom } from '../src/http/respond.ts'
+import { checkEmpty, checkPreview, checkPublish, checkSave, checkTest } from '../src/input.ts'
+import { MAIL_TEMPLATES_MESSAGES } from '../src/messages.ts'
+import { isLocale, isTemplateKey, isVariableName, localeChain } from '../src/names.ts'
+import { MAX_KEYS, TestMailLimiter } from '../src/rate-limit.ts'
+import { historyScreen, screenRegistrations } from '../src/screens.ts'
+import { editableLocale, resolveSettings } from '../src/settings.ts'
+
+function codesOf(work: () => unknown): string[] {
+  try {
+    work()
+  } catch (error) {
+    if (error instanceof MailTemplatesError)
+      return error.issues.map((item) => `${item.field}:${item.code}`)
+    throw error
+  }
+  return []
+}
+
+describe('resolveSettings', () => {
+  it('has safe defaults', () => {
+    expect(resolveSettings(undefined)).toEqual({
+      defaultLocale: 'en',
+      fallbackLocale: 'en',
+      locales: null,
+      maxVersions: 50,
+      maxTemplateBytes: 100_000,
+      maxRenderedBytes: 1_000_000,
+      maxListItems: 200,
+      testMailsPerMinute: 5,
+      testMailer: null,
+      path: '/api/_mail-templates',
+      routes: true,
+    })
+  })
+
+  it('accepts every documented value', () => {
+    const settings = resolveSettings({
+      defaultLocale: 'de',
+      fallbackLocale: 'en',
+      locales: ['en', 'de', 'de', 'pt-BR'],
+      maxVersions: 1,
+      testMailer: 'smtp',
+      path: '/admin/_mt',
+      routes: false,
+    })
+    expect(settings.locales).toEqual(['en', 'de', 'pt-BR'])
+    expect(editableLocale(settings, 'de')).toBe(true)
+    expect(editableLocale(settings, 'fr')).toBe(false)
+    expect(editableLocale(resolveSettings({}), 'fr')).toBe(true)
+    expect(editableLocale(resolveSettings({}), 'not a locale')).toBe(false)
+  })
+
+  it.each([
+    [[], /\(root\) must be an object/],
+    [{ locale: ['en'] }, /locale must be one of the known settings/],
+    [{ fallbackLocale: 'english' }, /fallbackLocale must be a locale/],
+    [{ defaultLocale: 5 }, /defaultLocale must be a locale/],
+    [{ locales: [] }, /locales must be null, or a list/],
+    [{ locales: ['de'] }, /includes fallbackLocale/],
+    [{ locales: ['en'], defaultLocale: 'de' }, /includes defaultLocale/],
+    [{ maxVersions: 0 }, /maxVersions must be a whole number from 1 to 500/],
+    [{ maxTemplateBytes: 1.5 }, /maxTemplateBytes/],
+    [{ maxRenderedBytes: 99 }, /maxRenderedBytes/],
+    [{ maxListItems: 10_001 }, /maxListItems/],
+    [{ testMailsPerMinute: '5' }, /testMailsPerMinute/],
+    [{ testMailer: 'Bad Name' }, /testMailer/],
+    [{ path: 'api/x' }, /path must be a path/],
+    [{ path: '/api/mail-templates' }, /last segment starts with _/],
+    [{ routes: 'yes' }, /routes must be true or false/],
+  ])('refuses %j', (input, message) => {
+    expect(() => resolveSettings(input)).toThrow(message)
+  })
+})
+
+describe('names', () => {
+  it('checks keys, locales and variable names', () => {
+    expect(isTemplateKey('account.welcome')).toBe(true)
+    expect(isTemplateKey('orders.shipped_v2')).toBe(true)
+    expect(isTemplateKey('history')).toBe(false)
+    expect(isTemplateKey('Account')).toBe(false)
+    expect(isTemplateKey('a..b')).toBe(false)
+    expect(isTemplateKey(5)).toBe(false)
+    expect(isLocale('pt-BR')).toBe(true)
+    expect(isLocale('zh-Hant-TW')).toBe(true)
+    expect(isLocale('es-419')).toBe(true)
+    expect(isLocale('EN')).toBe(false)
+    expect(isLocale('en_US')).toBe(false)
+    expect(isVariableName('startUrl')).toBe(true)
+    expect(isVariableName('constructor')).toBe(false)
+    expect(isVariableName('__proto__')).toBe(false)
+    expect(isVariableName('_x')).toBe(false)
+  })
+
+  it('builds the locale chain', () => {
+    expect(localeChain('de-AT', 'en')).toEqual(['de-AT', 'de', 'en'])
+    expect(localeChain('zh-Hant-TW', 'en')).toEqual(['zh-Hant-TW', 'zh-Hant', 'zh', 'en'])
+    expect(localeChain('en', 'en')).toEqual(['en'])
+  })
+})
+
+describe('request bodies', () => {
+  it('checks a save', () => {
+    expect(checkSave({ subject: 'Hi', html: '<p>x</p>', baseVersion: 0, publish: true })).toEqual({
+      parts: { subject: 'Hi', html: '<p>x</p>', text: undefined },
+      baseVersion: 0,
+      publish: true,
+    })
+    expect(
+      codesOf(() =>
+        checkSave({
+          subject: 'x',
+          tenant_id: 'b',
+          author_id: 'x',
+          version: 9,
+          publish: 'yes',
+          baseVersion: -1,
+        }),
+      ),
+    ).toEqual([
+      'tenant_id:unknown_key',
+      'author_id:unknown_key',
+      'version:unknown_key',
+      'baseVersion:out_of_range',
+      'publish:invalid_type',
+    ])
+    expect(codesOf(() => checkSave(JSON.parse('{"__proto__": {"x": 1}}')))).toEqual([
+      '__proto__:unknown_key',
+    ])
+    expect(codesOf(() => checkSave(null))).toEqual([':invalid_type'])
+    expect(codesOf(() => checkSave([]))).toEqual([':invalid_type'])
+  })
+
+  it('checks publish, unpublish, preview and test bodies', () => {
+    expect(checkPublish({ version: 3 })).toBe(3)
+    expect(codesOf(() => checkPublish({}))).toEqual(['version:required'])
+    expect(codesOf(() => checkPublish({ version: 0 }))).toEqual(['version:out_of_range'])
+    expect(codesOf(() => checkPublish({ version: 1.5 }))).toEqual(['version:out_of_range'])
+    expect(codesOf(() => checkPublish({ version: 10_000_000 }))).toEqual(['version:out_of_range'])
+    expect(() => checkEmpty(undefined)).not.toThrow()
+    expect(() => checkEmpty({})).not.toThrow()
+    expect(codesOf(() => checkEmpty({ x: 1 }))).toEqual(['x:unknown_key'])
+    expect(checkPreview(undefined)).toEqual({ kind: 'current' })
+    expect(checkPreview({ version: 2 })).toEqual({ kind: 'version', version: 2 })
+    expect(checkPreview({ subject: 'x', html: 'y' })).toMatchObject({ kind: 'parts' })
+    expect(codesOf(() => checkPreview({ version: 2, html: 'y' }))).toEqual([':mixed_body'])
+    expect(checkTest({ to: 'ada@example.com' })).toEqual({
+      to: 'ada@example.com',
+      version: undefined,
+    })
+    expect(checkTest({ to: 'ada@example.com', version: 4 })).toEqual({
+      to: 'ada@example.com',
+      version: 4,
+    })
+    for (const to of [
+      'Ada <ada@example.com>',
+      'a@example.com, b@example.com',
+      'a@example.com\r\nBcc: x@y.z',
+      5,
+      `${'a'.repeat(250)}@example.com`,
+    ])
+      expect(codesOf(() => checkTest({ to }))).toEqual(['to:invalid_email'])
+    expect(codesOf(() => checkTest({}))).toEqual(['to:required'])
+  })
+})
+
+describe('query strings', () => {
+  it('parses the history query strictly', () => {
+    expect(
+      parseHistoryQuery(
+        new URLSearchParams('key=account.welcome&locale=de&published=true&cursor=12&limit=10'),
+      ),
+    ).toEqual({
+      key: 'account.welcome',
+      locale: 'de',
+      published: true,
+      cursor: '12',
+      limit: 10,
+    })
+    expect(parseHistoryQuery(new URLSearchParams('key=&locale=&published='))).toMatchObject({
+      key: undefined,
+      locale: undefined,
+      published: false,
+    })
+    for (const query of [
+      'nope=1',
+      'key=a&key=b',
+      'key=Bad',
+      'locale=english',
+      'published=yes',
+      'cursor=0',
+      'cursor=x',
+      'limit=0',
+      'limit=101',
+      'limit=1e2',
+    ])
+      expect(() => parseHistoryQuery(new URLSearchParams(query))).toThrow(MailTemplatesError)
+  })
+
+  it('parses the versions query and refuses query strings elsewhere', () => {
+    expect(parseVersionsQuery(new URLSearchParams('cursor=4'))).toEqual({ cursor: 4, limit: 25 })
+    expect(() => parseVersionsQuery(new URLSearchParams('cursor=0'))).toThrow(/cursor/)
+    expect(() => parseNoQuery(new URLSearchParams('x=1'))).toThrow(/takes no query parameters/)
+  })
+})
+
+describe('errors and responses', () => {
+  it('has a catalog entry and a hint for every code', () => {
+    for (const [code, entry] of Object.entries(PROBLEMS)) {
+      expect(code).toMatch(/^mail_templates_[a-z_]+$/)
+      expect(entry.hint.length).toBeGreaterThan(10)
+    }
+  })
+
+  it('fills messages from the catalog only', () => {
+    expect(issue(['subject'], 'too_long', { max: 255 }, 'subject')).toEqual({
+      path: ['subject'],
+      field: 'subject',
+      code: 'too_long',
+      params: { max: 255 },
+      message: 'The subject may have at most 255 characters.',
+    })
+    expect(issue([], 'unheard_of').message).toBe('The value is invalid.')
+    expect(invalid(Array.from({ length: 30 }, () => issue([], 'required'))).issues).toHaveLength(20)
+  })
+
+  it('answers problems with safe headers and field errors', async () => {
+    const response = problemFrom(
+      invalid([
+        issue(['subject'], 'required', {}, 'subject'),
+        issue(['subject'], 'empty', {}, 'subject'),
+      ]),
+    )
+    expect(response.status).toBe(422)
+    expect(response.headers.get('content-type')).toBe('application/problem+json')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const body = (await response.json()) as { fieldErrors: Record<string, string[]> }
+    expect(body.fieldErrors['subject']).toHaveLength(2)
+    expect((await problem('mail_templates_not_found').json()) as unknown).toMatchObject({
+      status: 404,
+      code: 'mail_templates_not_found',
+    })
+  })
+
+  it('recognises tenant and unique errors by name and code', () => {
+    const named = (name: string, code?: string) =>
+      Object.assign(new Error('x'), { name, ...(code === undefined ? {} : { code }) })
+    expect(isTenantRequired(named('TenantRequiredError'))).toBe(true)
+    expect(isTenantRequired(named('Error', 'tenant_required'))).toBe(true)
+    expect(isTenantRequired('tenant_required')).toBe(false)
+    for (const code of ['unique_violation', '23505', 'SQLITE_CONSTRAINT_UNIQUE', 'ER_DUP_ENTRY'])
+      expect(isUniqueViolation(named('Error', code))).toBe(true)
+    expect(isUniqueViolation(named('UniqueViolationError'))).toBe(true)
+    expect(isUniqueViolation(named('Error', '23503'))).toBe(false)
+    expect(isUniqueViolation({ code: '23505' })).toBe(false)
+  })
+})
+
+describe('TestMailLimiter', () => {
+  it('allows perMinute mails in any 60 seconds, per key', () => {
+    let now = 0
+    const limiter = new TestMailLimiter(2, () => now)
+    expect([limiter.take('a'), limiter.take('a'), limiter.take('a'), limiter.take('b')]).toEqual([
+      true,
+      true,
+      false,
+      true,
+    ])
+    now = 59_999
+    expect(limiter.take('a')).toBe(false)
+    now = 60_000
+    expect(limiter.take('a')).toBe(true)
+  })
+
+  it('does not trust a clock that went backwards', () => {
+    let now = 100_000
+    const limiter = new TestMailLimiter(1, () => now)
+    expect(limiter.take('a')).toBe(true)
+    now = 0
+    expect(limiter.take('a')).toBe(true)
+  })
+
+  it('forgets the least recently used key past its bound', () => {
+    const limiter = new TestMailLimiter(1, () => 0)
+    for (let index = 0; index <= MAX_KEYS; index++) limiter.take(`k${index}`)
+    expect(limiter.size).toBe(MAX_KEYS)
+    expect(limiter.take('k0')).toBe(true)
+  })
+})
+
+describe('screens', () => {
+  it('builds the history screen from the path and labels every text with our catalog', () => {
+    const screen = historyScreen({ path: '/api/_mail-templates' })
+    expect(screen.list.endpoint).toBe('/api/_mail-templates/history')
+    expect(screen.detail?.endpoint).toBe('/api/_mail-templates/history/{id}')
+    expect(
+      screen.detail?.fields.every((field) => field.key === 'subject' || field.format === 'code'),
+    ).toBe(true)
+    const keys =
+      JSON.stringify(screenRegistrations({ path: '/x/_y' })).match(
+        /"key":"mail-templates\.[^"]+"/g,
+      ) ?? []
+    for (const key of keys)
+      expect(Object.hasOwn(MAIL_TEMPLATES_MESSAGES, key.slice(7, -1))).toBe(true)
+    const [history, editor] = screenRegistrations({ path: '/x/_y' })
+    expect(history?.permission).toBe('mail-templates.view')
+    expect(editor?.permission).toBe('mail-templates.update')
+    expect(editor?.screen).toMatchObject({
+      id: 'mail-templates.editor',
+      type: 'template-editor',
+      api: { endpoint: '/x/_y' },
+    })
+  })
+})
+
+describe('code rules', () => {
+  const files = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name)
+      return statSync(path).isDirectory() ? files(path) : [path]
+    })
+
+  it('never compiles text to code, never prints, never uses any', () => {
+    for (const file of files(join(import.meta.dirname, '..', 'src'))) {
+      const source = readFileSync(file, 'utf8')
+      expect(source, file).not.toMatch(
+        /\beval\s*\(|new\s+Function\s*\(|\bFunction\s*\(|setTimeout\s*\(\s*['"`]/,
+      )
+      expect(source, file).not.toMatch(/\bconsole\./)
+      expect(source, file).not.toMatch(/:\s*any\b|as\s+any\b/)
+      expect(source, file).not.toMatch(/\bdangerouslySetInnerHTML\b|\binnerHTML\b/)
+    }
+  })
+})

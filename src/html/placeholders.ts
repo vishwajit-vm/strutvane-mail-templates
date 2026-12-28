@@ -1,6 +1,7 @@
 /**
  * Where template tags may stand in the HTML part (RFC-0036 §5): in text, or inside a quoted
- * attribute value. Never in a tag or attribute name, an unquoted value or `style`; and an
+ * attribute value. Never in a tag or attribute name (nor right after a `<`), an unquoted value or
+ * `style`; and an
  * `href`/`src` must start with a literal allowed scheme or with a `url` variable.
  *
  * **Why check this, when the output is sanitised anyway?** The sanitiser keeps the output safe
@@ -75,6 +76,9 @@ export function checkPlaceholders(
     const match = new RegExp(MARKER.source).exec(text)
     return match === null ? undefined : Number(match[2])
   }
+  // `<{{ name }}`: a value would decide whether (and which) tag starts here.
+  for (const match of marked.matchAll(/<\/?([\uE000\uE002])([0-9]+)\uE001/g))
+    report(Number(match[2]), 'placeholder_position')
   for (const token of tokenize(marked)) {
     if (token.type !== 'start' && token.type !== 'end') continue
     const inName = firstMark(token.name)
