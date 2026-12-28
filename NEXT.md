@@ -42,8 +42,8 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 
 ## Next
 
-1. Gate 3x under lane b, security review, fix findings, gate 3x again.
-2. PR "feat: @strutvane/mail-templates 0.1 (RFC-0036)", held until RFC-0036 is accepted.
+1. Done: gate `npm ci` + `npm run ci` 3x green on d0ac481 (lane a, 29 Dec 04:13–04:21 IST): 361/361 each, coverage 96.8/92.9/96.5/97.9, build OK (*agent-reported*). The coordinator re-runs it.
+2. PR #1 "feat: @strutvane/mail-templates 0.1 (RFC-0036)" is open, held until RFC-0036 (hub#89) is accepted; don't merge before.
 3. Add the repo to tooling's `manifest.json` (then `sync.mjs` keeps the synced files current).
 
 ## How to verify
