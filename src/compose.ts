@@ -1,0 +1,270 @@
+/**
+ * Template parts (subject, HTML, text): the checks that run when a template is saved or a
+ * definition is made, and the rendering that runs when a mail is sent or previewed.
+ *
+ * One code path for both, so a code default and a team's version obey exactly the same rules
+ * (RFC-0036 §4–5):
+ *
+ * 1. input rules per part: types, lengths, sizes, no control or private-use characters;
+ * 2. parse (grammar), check (declared variables, kinds), placeholder positions (HTML);
+ * 3. render every branch with the structural samples and sanitise: anything the sanitiser would
+ *    remove is an issue (`unsafe_html`), so the editor sees it instead of losing it silently;
+ * 4. render subject and text with the samples (size, subject rules).
+ *
+ * @module
+ */
+import type { ValidationIssue } from '@strutvane/framework/contracts'
+import { issue } from './errors.ts'
+import { checkPlaceholders } from './html/placeholders.ts'
+import { sanitizeHtml } from './html/sanitize.ts'
+import { checkTemplate, type PartMode } from './template/check.ts'
+import { parseTemplate, type TemplateNode, type TemplateProblem } from './template/parse.ts'
+import { RenderError, renderNodes } from './template/render.ts'
+import { type CheckedData, sampleData, structuralData, type Variables } from './variables.ts'
+
+/**
+ * The three parts of a template as written.
+ *
+ * @example
+ * const parts: TemplateParts = { subject: 'Welcome, {{ name }}', html: '<p>Hi {{ name }}</p>', text: 'Hi {{ name }}' }
+ */
+export interface TemplateParts {
+  readonly subject: string
+  readonly html: string
+  readonly text?: string | null
+}
+
+/** A checked template: its parts and their parsed trees. */
+export interface CompiledTemplate {
+  readonly parts: TemplateParts
+  readonly subject: readonly TemplateNode[]
+  readonly html: readonly TemplateNode[]
+  readonly text: readonly TemplateNode[] | undefined
+}
+
+/** The size limits that apply. */
+export interface PartLimits {
+  /** Per HTML or text source, in UTF-8 bytes. */
+  readonly maxTemplateBytes: number
+  /** Per rendered part, in UTF-8 bytes. */
+  readonly maxRenderedBytes: number
+}
+
+/** The longest subject source and rendered subject, in code points. */
+export const MAX_SUBJECT = 255
+
+/**
+ * Characters no part may contain: C0 controls (in the subject also tab and newlines), DEL, C1
+ * controls, line and paragraph separators, and the private-use area (the placeholder check uses
+ * private-use markers).
+ */
+const BODY_FORBIDDEN =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\ue000-\uf8ff]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this finds.
+const SUBJECT_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ue000-\uf8ff]/
+
+/**
+ * Check template parts against a set of variables; returns the compiled template, or every issue.
+ *
+ * @example
+ * const result = compileParts(variables, { subject: 'Hi', html: '<p>Hi</p>' }, limits)
+ * if (!result.ok) throw invalid(result.issues)
+ */
+export function compileParts(
+  variables: Variables,
+  input: unknown,
+  limits: PartLimits,
+):
+  | { readonly ok: true; readonly template: CompiledTemplate }
+  | { readonly ok: false; readonly issues: ValidationIssue[] } {
+  const issues: ValidationIssue[] = []
+  const record = isRecord(input) ? input : {}
+  if (!isRecord(input)) issues.push(issue([], 'invalid_type', {}, 'template'))
+  const subject = textPart(record['subject'], 'subject', true, limits, issues)
+  const html = textPart(record['html'], 'html', true, limits, issues)
+  const text =
+    record['text'] === null || record['text'] === undefined
+      ? undefined
+      : textPart(record['text'], 'text', false, limits, issues)
+  if (issues.length > 0 || subject === undefined || html === undefined) return { ok: false, issues }
+  const trees = {
+    subject: parsePart(subject, 'subject', variables, issues),
+    html: parsePart(html, 'html', variables, issues),
+    text: text === undefined ? undefined : parsePart(text, 'text', variables, issues),
+  }
+  if (issues.length > 0 || trees.subject === undefined || trees.html === undefined)
+    return { ok: false, issues }
+  if (text !== undefined && trees.text === undefined) return { ok: false, issues }
+  // Every branch once, with one item per list: the sanitiser must see all of the markup.
+  try {
+    const all = renderNodes(trees.html, structuralData(variables), {
+      mode: 'html',
+      maxBytes: limits.maxRenderedBytes,
+      allBranches: true,
+    })
+    for (const item of sanitizeHtml(all).removed)
+      issues.push(issue(['html'], 'unsafe_html', { item }, 'html'))
+  } catch (error) {
+    issues.push(renderIssue(error, 'html', limits))
+  }
+  const template: CompiledTemplate = {
+    parts: { subject, html, ...(text === undefined ? {} : { text }) },
+    subject: trees.subject,
+    html: trees.html,
+    text: trees.text,
+  }
+  if (issues.length === 0) {
+    try {
+      renderCompiled(template, sampleData(variables), limits)
+    } catch (error) {
+      issues.push(renderIssue(error, error instanceof SubjectError ? 'subject' : 'text', limits))
+    }
+  }
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, template }
+}
+
+/**
+ * A rendered mail: subject, sanitised HTML and the text part (when the template has one).
+ *
+ * @example
+ * const mail: RenderedMail = { subject: 'Hi', html: '<p>Hi</p>', text: undefined }
+ */
+export interface RenderedMail {
+  readonly subject: string
+  readonly html: string
+  readonly text: string | undefined
+}
+
+/**
+ * A subject that broke a header rule: a control character or line break from a value, or too
+ * long. `variable` is not known here; the message never quotes the value.
+ */
+export class SubjectError extends Error {
+  readonly reason: 'header' | 'subject_too_long'
+  constructor(reason: SubjectError['reason']) {
+    super(
+      reason === 'header'
+        ? 'The subject would contain a line break or control character.'
+        : 'The subject is too long.',
+    )
+    this.name = 'SubjectError'
+    this.reason = reason
+  }
+}
+
+/**
+ * Render a compiled template with checked data. The HTML is sanitised every time (defence in
+ * depth: an `html` value from code, or a row written around this package, still can't add a
+ * script).
+ *
+ * @throws RenderError (size, misuse), SubjectError (header rules)
+ * @example
+ * renderCompiled(template, data, limits)
+ */
+export function renderCompiled(
+  template: CompiledTemplate,
+  data: CheckedData,
+  limits: PartLimits,
+): RenderedMail {
+  const options = (mode: PartMode) => ({ mode, maxBytes: limits.maxRenderedBytes })
+  const subject = renderNodes(template.subject, data, options('subject'))
+  if (SUBJECT_FORBIDDEN.test(subject)) throw new SubjectError('header')
+  if ([...subject].length > MAX_SUBJECT) throw new SubjectError('subject_too_long')
+  const html = sanitizeHtml(renderNodes(template.html, data, options('html'))).html
+  const text =
+    template.text === undefined ? undefined : renderNodes(template.text, data, options('text'))
+  return { subject, html, text }
+}
+
+function textPart(
+  value: unknown,
+  name: 'subject' | 'html' | 'text',
+  required: boolean,
+  limits: PartLimits,
+  issues: ValidationIssue[],
+): string | undefined {
+  if (value === undefined || value === null) {
+    if (required) issues.push(issue([name], 'required', {}, name))
+    return undefined
+  }
+  if (typeof value !== 'string') {
+    issues.push(issue([name], 'invalid_type', {}, name))
+    return undefined
+  }
+  if (value.trim() === '') {
+    issues.push(issue([name], 'empty', {}, name))
+    return undefined
+  }
+  if (name === 'subject') {
+    if ([...value].length > MAX_SUBJECT)
+      issues.push(issue([name], 'too_long', { max: MAX_SUBJECT }, name))
+    else if (SUBJECT_FORBIDDEN.test(value))
+      issues.push(issue([name], 'invalid_characters', {}, name))
+    else return value
+    return undefined
+  }
+  if (Buffer.byteLength(value, 'utf8') > limits.maxTemplateBytes) {
+    issues.push(issue([name], 'too_large', { max: limits.maxTemplateBytes }, name))
+    return undefined
+  }
+  if (BODY_FORBIDDEN.test(value) || !value.isWellFormed()) {
+    issues.push(issue([name], 'invalid_characters', {}, name))
+    return undefined
+  }
+  return value
+}
+
+function parsePart(
+  source: string,
+  mode: PartMode,
+  variables: Variables,
+  issues: ValidationIssue[],
+): readonly TemplateNode[] | undefined {
+  const parsed = parseTemplate(source)
+  if (!parsed.ok) {
+    issues.push(templateIssue(mode, parsed.problem))
+    return undefined
+  }
+  const problems = checkTemplate(parsed.nodes, source, variables, mode)
+  if (mode === 'html') problems.push(...checkPlaceholders(source, parsed.nodes, variables))
+  for (const problem of problems) issues.push(templateIssue(mode, problem))
+  return problems.length === 0 ? parsed.nodes : undefined
+}
+
+/**
+ * A template problem as a validation issue (`params.line`, `params.column`, and the name or limit
+ * when there is one: identifiers that passed the variable-name pattern, never free text).
+ *
+ * @example
+ * templateIssue('html', { code: 'unknown_variable', line: 1, column: 4, name: 'nmae' })
+ */
+export function templateIssue(field: string, problem: TemplateProblem): ValidationIssue {
+  return issue(
+    [field],
+    problem.code,
+    {
+      line: problem.line,
+      column: problem.column,
+      ...(problem.name === undefined ? {} : { name: problem.name }),
+      ...(problem.max === undefined ? {} : { max: problem.max }),
+    },
+    field,
+  )
+}
+
+function renderIssue(error: unknown, field: string, limits: PartLimits): ValidationIssue {
+  if (error instanceof SubjectError)
+    return error.reason === 'header'
+      ? issue(['subject'], 'invalid_characters', {}, 'subject')
+      : issue(['subject'], 'subject_too_long', { max: MAX_SUBJECT }, 'subject')
+  if (error instanceof RenderError && error.code === 'render_too_large')
+    return issue([field], 'render_too_large', { max: limits.maxRenderedBytes }, field)
+  throw error
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
