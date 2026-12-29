@@ -141,6 +141,21 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
     return { key, locale }
   }
 
+  /**
+   * One info line per change (RFC-0036 §7, ADR-0022): key, locale, version and actor id, never a
+   * subject, body, value or recipient.
+   */
+  const audit = (
+    message: string,
+    key: string,
+    locale: string,
+    version: number | null,
+    actor: string | null,
+    extra: Readonly<Record<string, boolean>> = {},
+  ): void => {
+    options.logger.info(message, { key, locale, version, actor, ...extra })
+  }
+
   const versionParam = (ctx: HttpContext): number => {
     const value = ctx.param('version')
     if (!VERSION_NUMBER.test(value)) throw notFound()
@@ -177,8 +192,11 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         const input = checkSave(await ctx.body())
         if (input.publish && !(await mayTemplate(registry, 'publish', user, { key, locale })))
           return problem('mail_templates_forbidden')
-        const id = String(user.id)
-        const saved = await service.save(key, locale, input, AUTHOR_ID.test(id) ? id : null)
+        const actor = actorId(user)
+        const saved = await service.save(key, locale, input, actor)
+        audit('mail-templates: version saved', key, locale, saved.version, actor, {
+          published: saved.published,
+        })
         return json(201, { data: saved })
       }),
     version: (ctx) =>
@@ -192,14 +210,18 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         parseNoQuery(ctx.query)
         const { key, locale } = await target(ctx, registry, user, 'publish')
         const version = checkPublish(await ctx.body())
-        return json(200, { data: await service.publish(key, locale, version) })
+        const state = await service.publish(key, locale, version)
+        audit('mail-templates: version published', key, locale, version, actorId(user))
+        return json(200, { data: state })
       }),
     unpublish: (ctx) =>
       serve(ctx, async (user, registry) => {
         parseNoQuery(ctx.query)
         const { key, locale } = await target(ctx, registry, user, 'publish')
         checkEmpty(await optionalBody(ctx))
-        return json(200, { data: await service.unpublish(key, locale) })
+        const state = await service.unpublish(key, locale)
+        audit('mail-templates: version unpublished', key, locale, null, actorId(user))
+        return json(200, { data: state })
       }),
     preview: (ctx) =>
       serve(ctx, async (user, registry) => {
@@ -238,11 +260,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         )
         const mailer = options.mail().mailer(service.settings.testMailer ?? undefined)
         await mailer.to(input.to).send(new MailTemplateTestMail(key, preview))
-        options.logger.info('mail-templates: test mail sent', {
-          key,
-          locale,
-          version: preview.version,
-        })
+        audit('mail-templates: test mail sent', key, locale, preview.version, actorId(user))
         return json(202, {
           data: { to: input.to, subject: `[Test] ${preview.subject}`, version: preview.version },
         })
@@ -298,6 +316,12 @@ async function optionalBody(ctx: HttpContext): Promise<unknown> {
   if (length === '0' || (length === null && ctx.request.headers.get('content-type') === null))
     return undefined
   return ctx.body()
+}
+
+/** The user's id as stored and logged: `null` when it doesn't fit {@link AUTHOR_ID}. */
+function actorId(user: AuthUser): string | null {
+  const id = String(user.id)
+  return AUTHOR_ID.test(id) ? id : null
 }
 
 function notFound(): MailTemplatesError {

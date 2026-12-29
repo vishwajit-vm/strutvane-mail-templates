@@ -21,6 +21,15 @@ export const CONFIG_KEY = 'mailTemplates'
 export const DEFAULT_PATH = '/api/_mail-templates'
 
 /**
+ * The default admin path of the history screen. RFC-0016 §3.4 stops the boot when a screen path
+ * meets a resource's UI path, so an app with a `mail-templates` resource moves it with `uiPath`.
+ */
+export const DEFAULT_UI_PATH = '/mail-templates'
+
+/** The default permission the history screen needs (the app grants it in its role map). */
+export const DEFAULT_VIEW_PERMISSION = 'mail_templates.view'
+
+/**
  * The resolved settings.
  *
  * @example
@@ -42,6 +51,16 @@ export interface MailTemplatesSettings extends PartLimits {
   readonly testMailer: string | null
   readonly path: string
   readonly routes: boolean
+  /**
+   * Accept `http:` links and images in team markup and `http:` values in `url` variables
+   * (default `false`: `https:` only). Code defaults are checked against the same rule at boot;
+   * `true` outside `APP_ENV=local` logs a boot warning (RFC-0036 Q6).
+   */
+  readonly allowHttp: boolean
+  /** Where the history screen is placed in the admin (default `/mail-templates`). */
+  readonly uiPath: string
+  /** The permission the history screen needs (default `mail_templates.view`). */
+  readonly viewPermission: `${string}.${string}`
 }
 
 const KNOWN_KEYS = [
@@ -56,7 +75,12 @@ const KNOWN_KEYS = [
   'testMailer',
   'path',
   'routes',
+  'allowHttp',
+  'uiPath',
+  'permissions',
 ] as const
+
+const PERMISSION_KEYS = ['view'] as const
 
 /**
  * Validate `config/mail-templates.ts` (or nothing: every value has a default).
@@ -98,6 +122,9 @@ export function resolveSettings(input: unknown): MailTemplatesSettings {
     testMailer: mailer(raw['testMailer']),
     path: path(raw['path']),
     routes: bool(raw['routes'], 'routes', true),
+    allowHttp: bool(raw['allowHttp'], 'allowHttp', false),
+    uiPath: uiPath(raw['uiPath']),
+    viewPermission: viewPermission(raw['permissions']),
   })
 }
 
@@ -161,6 +188,29 @@ function path(raw: unknown): string {
       `a path whose last segment starts with _ (such as ${DEFAULT_PATH}), so it never shadows a resource route`,
     )
   return raw
+}
+
+function uiPath(raw: unknown): string {
+  if (raw === undefined) return DEFAULT_UI_PATH
+  if (typeof raw !== 'string' || !/^(?:\/[a-z0-9][a-z0-9_-]{0,49}){1,3}$/.test(raw))
+    throw setting('uiPath', `a path such as ${DEFAULT_UI_PATH} (one to three lowercase segments)`)
+  return raw
+}
+
+function viewPermission(raw: unknown): `${string}.${string}` {
+  if (raw === undefined) return DEFAULT_VIEW_PERMISSION
+  if (!isPlainObject(raw)) throw setting('permissions', 'an object such as { view: ... }')
+  for (const key of Object.keys(raw))
+    if (!(PERMISSION_KEYS as readonly string[]).includes(key))
+      throw setting(`permissions.${key.slice(0, 64)}`, 'a known permission (view)')
+  const view = raw['view']
+  if (view === undefined) return DEFAULT_VIEW_PERMISSION
+  if (
+    typeof view !== 'string' ||
+    !/^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){1,3}$/.test(view)
+  )
+    throw setting('permissions.view', `a permission name such as ${DEFAULT_VIEW_PERMISSION}`)
+  return view as `${string}.${string}`
 }
 
 function bool(raw: unknown, name: string, fallback: boolean): boolean {

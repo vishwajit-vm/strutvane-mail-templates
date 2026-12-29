@@ -181,6 +181,31 @@ describe('the editor flow', () => {
     expect(
       (await t.json('POST', `${BASE}/account.welcome/en/preview`, { actor: READER })).body,
     ).toMatchObject({ data: { source: 'default' } })
+    // One info line per save, publish and unpublish: key, locale, version, actor; no wording.
+    const changes = t.logger.entries.filter(
+      (entry) => entry.level === 'info' && entry.message.startsWith('mail-templates: version'),
+    )
+    expect(changes.map((entry) => [entry.message, entry.fields])).toEqual([
+      [
+        'mail-templates: version saved',
+        { key: 'account.welcome', locale: 'en', version: 1, actor: '1', published: false },
+      ],
+      [
+        'mail-templates: version saved',
+        { key: 'account.welcome', locale: 'en', version: 2, actor: '1', published: true },
+      ],
+      [
+        'mail-templates: version published',
+        { key: 'account.welcome', locale: 'en', version: 1, actor: '1' },
+      ],
+      [
+        'mail-templates: version unpublished',
+        { key: 'account.welcome', locale: 'en', version: null, actor: '1' },
+      ],
+    ])
+    const logged = JSON.stringify(t.logger.entries)
+    expect(logged).not.toContain('Hello')
+    expect(logged).not.toContain('V2')
   })
 
   it('answers every validation issue with positions, and never echoes the template', async () => {
@@ -494,7 +519,9 @@ describe('test mails', () => {
       body: { to: 'ada@example.com' },
     })
     expect(JSON.stringify(t.logger.entries)).not.toContain('ada@example.com')
-    expect(t.logger.messages('info')).toContain('mail-templates: test mail sent')
+    expect(
+      t.logger.entries.find((entry) => entry.message === 'mail-templates: test mail sent')?.fields,
+    ).toEqual({ key: 'account.welcome', locale: 'en', version: null, actor: '1' })
   })
 })
 

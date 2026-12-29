@@ -13,8 +13,7 @@ import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
 import { recipientKey } from '../src/http/handlers.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
-import { EDITOR_SCREEN_ID, PREVIEW_SANDBOX, screenRegistrations } from '../src/screens.ts'
-import { resolveSettings } from '../src/settings.ts'
+import { PREVIEW_SANDBOX } from '../src/screens.ts'
 import { parseTemplate } from '../src/template/parse.ts'
 import {
   CHARS_PER_STEP,
@@ -360,11 +359,7 @@ describe('class names and lengths a mail client could misuse', () => {
     )
   })
 
-  it('requires the editor’s preview to be a sandboxed frame in the screen contract', () => {
-    const editor = screenRegistrations(resolveSettings({})).find(
-      (registration) => registration.screen.id === EDITOR_SCREEN_ID,
-    )
-    expect(editor?.screen).toMatchObject({ preview: PREVIEW_SANDBOX })
+  it('exports the preview sandbox contract (no editor screen in 0.1)', () => {
     expect(PREVIEW_SANDBOX).toMatchObject({ frame: 'iframe', sandbox: '', required: true })
     expect(PREVIEW_SANDBOX.csp).toContain("default-src 'none'")
     expect(PREVIEW_SANDBOX.csp).not.toContain('script-src')

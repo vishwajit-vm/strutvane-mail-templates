@@ -17,9 +17,6 @@ export const MAIL_TEMPLATES_MESSAGES: Readonly<Record<string, string>> = Object.
   'mail-templates.screen.title': 'Mail templates',
   'mail-templates.screen.description': 'Every saved version of your team’s mail templates.',
   'mail-templates.screen.group': 'Settings',
-  'mail-templates.editor.title': 'Edit mail templates',
-  'mail-templates.editor.description':
-    'Reword the mails the app sends, per language, with preview and a test send.',
   'mail-templates.column.time': 'Saved',
   'mail-templates.column.key': 'Template',
   'mail-templates.column.locale': 'Language',

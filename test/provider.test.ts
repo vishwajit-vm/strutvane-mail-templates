@@ -53,36 +53,63 @@ describe('MailTemplatesServiceProvider', () => {
     ).toHaveLength(2)
   })
 
-  it('serves the history and editor screens in the manifest to actors with the permissions', async () => {
+  it('serves the history screen to actors with the permission whom the policy lets viewAny', async () => {
     const t = await mailApp({
       beforeBoot: (app) =>
         app.container.value(
           PermissionProviderToken,
           grants({
-            '1': ['mail-templates.view', 'mail-templates.update'],
-            '2': ['mail-templates.view'],
+            '1': ['mail_templates.view'],
+            '2': ['mail_templates.view'],
+            '3': [],
           }),
         ),
     })
-    expect(await screenIds(t, actor('1'))).toEqual([
-      'mail-templates.history',
-      'mail-templates.editor',
-    ])
-    expect(await screenIds(t, actor('2'))).toEqual(['mail-templates.history'])
-    expect(await screenIds(t, actor('3'))).toEqual([])
-    const manifest = await t.json('GET', MANIFEST_PATH, { actor: actor('1') })
+    // Permission and viewAny: shown. Permission without viewAny (no role): hidden. viewAny without
+    // the permission: hidden. No editor screen in 0.1 (RFC-0036 §8).
+    expect(await screenIds(t, actor('1', ['reader']))).toEqual(['mail-templates.history'])
+    expect(await screenIds(t, actor('2'))).toEqual([])
+    expect(await screenIds(t, actor('3', ['admin']))).toEqual([])
+    const manifest = await t.json('GET', MANIFEST_PATH, { actor: actor('1', ['reader']) })
     const served = JSON.stringify(manifest.body)
     expect(served).toContain('Mail templates')
-    expect(served).not.toContain('mail-templates.view')
+    expect(served).toContain('"/mail-templates"')
+    expect(served).not.toContain('mail_templates.view')
+    expect(served).not.toContain('template-editor')
+  })
+
+  it('places the screen under uiPath and asks for the configured permission', async () => {
+    const t = await mailApp({
+      settings: { uiPath: '/admin/mail', permissions: { view: 'mail.read' } },
+      beforeBoot: (app) =>
+        app.container.value(
+          PermissionProviderToken,
+          grants({ '1': ['mail.read'], '2': ['mail_templates.view'] }),
+        ),
+    })
+    expect(await screenIds(t, actor('1', ['admin']))).toEqual(['mail-templates.history'])
+    expect(await screenIds(t, actor('2', ['admin']))).toEqual([])
+    const manifest = await t.json('GET', MANIFEST_PATH, { actor: actor('1', ['admin']) })
+    expect(JSON.stringify(manifest.body)).toContain('"/admin/mail"')
+  })
+
+  it('makes the screen a tenant screen in a tenancy app', async () => {
+    const t = await mailApp({
+      tenancy: true,
+      beforeBoot: (app) =>
+        app.container.value(PermissionProviderToken, grants({ '1': ['mail_templates.view'] })),
+    })
+    // A platform actor (no tenant) gets no tenant screen.
+    expect(await screenIds(t, actor('1', ['admin']))).toEqual([])
   })
 
   it('registers no screens when routes are off', async () => {
     const t = await mailApp({
       settings: { routes: false },
       beforeBoot: (app) =>
-        app.container.value(PermissionProviderToken, grants({ '1': ['mail-templates.view'] })),
+        app.container.value(PermissionProviderToken, grants({ '1': ['mail_templates.view'] })),
     })
-    expect(await screenIds(t, actor('1'))).toEqual([])
+    expect(await screenIds(t, actor('1', ['admin']))).toEqual([])
   })
 
   it('stops the boot on an invalid config', async () => {

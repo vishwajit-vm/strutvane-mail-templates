@@ -4,6 +4,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import type { PolicyRegistry } from '@strutvane/framework'
 import { describe, expect, it } from 'vitest'
 import {
   invalid,
@@ -47,6 +48,9 @@ describe('resolveSettings', () => {
       testMailer: null,
       path: '/api/_mail-templates',
       routes: true,
+      allowHttp: false,
+      uiPath: '/mail-templates',
+      viewPermission: 'mail_templates.view',
     })
   })
 
@@ -309,27 +313,68 @@ describe('TestMailLimiter', () => {
 })
 
 describe('screens', () => {
-  it('builds the history screen from the path and labels every text with our catalog', () => {
-    const screen = historyScreen({ path: '/api/_mail-templates' })
+  const settings = resolveSettings({ path: '/x/_y' })
+  const deny = (): PolicyRegistry => ({ allows: async () => false }) as unknown as PolicyRegistry
+
+  it('builds the history screen from the paths and labels every text with our catalog', () => {
+    const screen = historyScreen({ path: '/api/_mail-templates', uiPath: '/mail-templates' })
+    expect(screen.path).toBe('/mail-templates')
     expect(screen.list.endpoint).toBe('/api/_mail-templates/history')
     expect(screen.detail?.endpoint).toBe('/api/_mail-templates/history/{id}')
     expect(
       screen.detail?.fields.every((field) => field.key === 'subject' || field.format === 'code'),
     ).toBe(true)
     const keys =
-      JSON.stringify(screenRegistrations({ path: '/x/_y' })).match(
+      JSON.stringify(screenRegistrations(settings, deny, false).map((r) => r.screen)).match(
         /"key":"mail-templates\.[^"]+"/g,
       ) ?? []
+    expect(keys.length).toBeGreaterThan(0)
     for (const key of keys)
       expect(Object.hasOwn(MAIL_TEMPLATES_MESSAGES, key.slice(7, -1))).toBe(true)
-    const [history, editor] = screenRegistrations({ path: '/x/_y' })
-    expect(history?.permission).toBe('mail-templates.view')
-    expect(editor?.permission).toBe('mail-templates.update')
-    expect(editor?.screen).toMatchObject({
-      id: 'mail-templates.editor',
-      type: 'template-editor',
-      api: { endpoint: '/x/_y' },
-    })
+  })
+
+  it('registers only the history screen: permission, viewAny check, audience by tenancy', async () => {
+    const registrations = screenRegistrations(settings, deny, false)
+    expect(registrations.map((r) => r.screen.id)).toEqual(['mail-templates.history'])
+    const [history] = registrations
+    expect(history?.permission).toBe('mail_templates.view')
+    expect(history?.audience).toBe('any')
+    expect(screenRegistrations(settings, deny, true)[0]?.audience).toBe('tenant')
+    const context = {
+      actor: null,
+      tenant: undefined,
+      request: new Request('http://localhost/'),
+      clientAddress: undefined,
+      signal: new AbortController().signal,
+    }
+    expect(await history?.visible?.(context)).toBe(false)
+    const asked: string[] = []
+    const allow = (): PolicyRegistry =>
+      ({
+        allows: async (_target: unknown, ability: string) => {
+          asked.push(ability)
+          return true
+        },
+      }) as unknown as PolicyRegistry
+    expect(await screenRegistrations(settings, allow, false)[0]?.visible?.(context)).toBe(true)
+    expect(asked).toEqual(['viewAny'])
+    const throwing = (): PolicyRegistry =>
+      ({
+        allows: async () => {
+          throw new Error('policy failed')
+        },
+      }) as unknown as PolicyRegistry
+    expect(await screenRegistrations(settings, throwing, false)[0]?.visible?.(context)).toBe(false)
+  })
+
+  it('validates uiPath and permissions.view', () => {
+    expect(resolveSettings({ uiPath: '/admin/mail' }).uiPath).toBe('/admin/mail')
+    expect(resolveSettings({ permissions: { view: 'mail.read' } }).viewPermission).toBe('mail.read')
+    expect(resolveSettings({ permissions: {} }).viewPermission).toBe('mail_templates.view')
+    for (const uiPath of ['mail', '/Mail', '/a/b/c/d', '/../x', 7])
+      expect(() => resolveSettings({ uiPath })).toThrow(/uiPath/)
+    for (const permissions of [null, [], { view: 'nodot' }, { view: 'A.b' }, { edit: 'a.b' }])
+      expect(() => resolveSettings({ permissions })).toThrow(/permissions/)
   })
 })
 

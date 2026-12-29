@@ -7,8 +7,8 @@
  * - **Container tokens:** its own `MailTemplateServiceToken` (what `mailTemplates()` returns);
  *   `PolicyRegistryToken`, `MailManagerToken`, `LoggerToken`, `ClockToken` and
  *   `ScreenRegistryToken` from the framework.
- * - **HTTP + manifest:** the JSON API under `path` in the `api` group, and two screens for
- *   `@strutvane/ui` with their `mail-templates.*` labels (`app.addMessages`).
+ * - **HTTP + manifest:** the JSON API under `path` in the `api` group, and the history screen
+ *   for `@strutvane/ui` with its `mail-templates.*` labels (`app.addMessages`).
  *
  * Failure scenarios:
  * - **Invalid `config/mail-templates.ts`:** the boot fails naming the setting.
@@ -130,7 +130,9 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
       return
     }
     const registrar = container.make(ScreenRegistryToken).for(MAIL_TEMPLATES_PACKAGE)
-    for (const registration of screenRegistrations(settings)) registrar.add(registration)
+    const policies = () => app.make(PolicyRegistryToken)
+    for (const registration of screenRegistrations(settings, policies, tenancyOn(app)))
+      registrar.add(registration)
   }
 }
 

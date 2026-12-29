@@ -1,44 +1,45 @@
 /**
- * The admin screens (RFC-0016, RFC-0036 §8), registered with the framework's screen registry for
+ * The admin screen (RFC-0016, RFC-0036 §8), registered with the framework's screen registry for
  * `@strutvane/ui` to draw. The package ships no UI code.
  *
  * - **`mail-templates.history`** (`table-timeline` v1): every saved version of the team's
  *   templates, newest first, with filters (template, language), a "Published" tab and a detail
  *   panel showing the subject, the text part and the HTML part **as code** (never rendered as
- *   HTML in the admin). Permission `mail-templates.view`.
- * - **`mail-templates.editor`** (`template-editor` v1): the editor's entry. `@strutvane/ui` has no
- *   editor screen type yet, so today it ignores this entry (RFC-0016: unknown types are skipped);
- *   it already carries the API path so a UI that learns the type needs nothing else
- *   (RFC-0036 §10 gap 4). Permission `mail-templates.update`. Its `preview` field is part of
- *   the contract: a UI must show a rendered preview only in a sandboxed frame
- *   ({@link PREVIEW_SANDBOX}), never in the admin's own page.
+ *   HTML in the admin). It needs the permission `permissions.view` (`mail_templates.view` by
+ *   default) **and** a `visible` check that the `MailTemplate` policy allows `viewAny`. In a
+ *   tenancy app it is a tenant screen (the API refuses requests without a team); its path is
+ *   `uiPath` (default `/mail-templates`).
  *
- * The permissions decide who sees a screen in the sidebar; every API call still checks the
- * `MailTemplate` policy itself.
+ * **No editor screen in 0.1** (RFC-0036 §8, decided at acceptance): an editor writes (save,
+ * publish, test send), and RFC-0016 keeps screen types other than the resource board and calendar
+ * read-only. Editing goes through the JSON API. The preview contract stays exported:
+ * {@link PREVIEW_SANDBOX} says how an app's own page (or a later UI) must show a rendered preview.
+ *
+ * The permission and the policy decide who sees the screen in the sidebar; every API call still
+ * checks the `MailTemplate` policy itself.
  *
  * @module
  */
+import type { PolicyRegistry } from '@strutvane/framework'
 import type {
   ScreenRegistration,
   ScreenText,
+  ScreenVisibilityContext,
   TableTimelineScreen,
 } from '@strutvane/framework/contracts'
+import { mayTemplate } from './policy.ts'
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from './service.ts'
 import type { MailTemplatesSettings } from './settings.ts'
 
 /** The package name screens are registered for (it owns the id prefix `mail-templates`). */
 export const MAIL_TEMPLATES_PACKAGE = '@strutvane/mail-templates'
 
-/** The screen ids. */
+/** The screen id. */
 export const HISTORY_SCREEN_ID = 'mail-templates.history'
-export const EDITOR_SCREEN_ID = 'mail-templates.editor'
-
-/** The permissions the screens need. */
-export const VIEW_PERMISSION = 'mail-templates.view'
-export const UPDATE_PERMISSION = 'mail-templates.update'
 
 /**
- * How the editor screen must show a rendered preview, carried on the screen entry for the UI.
+ * How a page must show a rendered preview (`POST …/preview`): an app's own editor page, or a
+ * later UI once an editor screen type exists (RFC-0036 §8, gap 4).
  *
  * **Why a hard requirement?** A preview is HTML a team wrote: sanitised, but still able to style
  * itself (`display`, `opacity`, layout) and to look like anything. Inside the admin's own page it
@@ -72,14 +73,14 @@ function t(key: string): ScreenText {
  * historyScreen(resolveSettings({})).list.endpoint // '/api/_mail-templates/history'
  */
 export function historyScreen(
-  settings: Pick<MailTemplatesSettings, 'path'>,
+  settings: Pick<MailTemplatesSettings, 'path' | 'uiPath'>,
 ): TableTimelineScreen<ScreenText> {
   const endpoint = `${settings.path}/history`
   return {
     id: HISTORY_SCREEN_ID,
     type: 'table-timeline',
     typeVersion: 1,
-    path: '/mail-templates',
+    path: settings.uiPath,
     title: t('mail-templates.screen.title'),
     description: t('mail-templates.screen.description'),
     nav: { group: t('mail-templates.screen.group'), icon: 'mail', order: 40 },
@@ -135,30 +136,25 @@ export function historyScreen(
 }
 
 /**
- * The screen registrations (history and editor).
+ * The screen registrations: the history screen, shown to actors with `permissions.view` whom the
+ * `MailTemplate` policy also lets `viewAny`; a tenant screen in a tenancy app, else `any`.
  *
  * @example
- * for (const registration of screenRegistrations(settings)) registrar.add(registration)
+ * for (const registration of screenRegistrations(settings, () => policies, tenancy)) registrar.add(registration)
  */
 export function screenRegistrations(
-  settings: Pick<MailTemplatesSettings, 'path'>,
+  settings: Pick<MailTemplatesSettings, 'path' | 'uiPath' | 'viewPermission'>,
+  policies: () => PolicyRegistry,
+  tenancy: boolean,
 ): ScreenRegistration[] {
+  const visible = (context: ScreenVisibilityContext): Promise<boolean> =>
+    mayTemplate(policies(), 'viewAny', context.actor)
   return [
-    { audience: 'any', permission: VIEW_PERMISSION, screen: historyScreen(settings) },
     {
-      audience: 'any',
-      permission: UPDATE_PERMISSION,
-      screen: {
-        id: EDITOR_SCREEN_ID,
-        type: 'template-editor',
-        typeVersion: 1,
-        path: '/mail-templates/editor',
-        title: t('mail-templates.editor.title'),
-        description: t('mail-templates.editor.description'),
-        nav: { group: t('mail-templates.screen.group'), icon: 'edit', order: 41 },
-        api: { endpoint: settings.path },
-        preview: PREVIEW_SANDBOX,
-      },
+      audience: tenancy ? 'tenant' : 'any',
+      permission: settings.viewPermission,
+      visible,
+      screen: historyScreen(settings),
     },
   ]
 }
