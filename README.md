@@ -24,7 +24,7 @@
 - **A team's wording never stops a mail:** if a team's version can't be rendered with the real data (too large with a long list, a subject over 255 characters), the mail goes out with your default and a warning is logged.
 - **Immutable versions** per team, key and locale: save, publish, roll back (publish an older number), unpublish (back to your default). The oldest unpublished versions are pruned at `maxVersions`.
 - A JSON API under `/api/_mail-templates` (list, show, versions, save, preview, publish, unpublish, test, history), deny by default. Editing goes through this API; the ui manifest gets one screen, the version history (`table-timeline`, at `uiPath`, permission `mail_templates.view`, shown only to users the policy's `viewAny` allows, and only inside a team when tenancy is on).
-- Every user-facing text (problem titles and hints, issue messages, the `[Test]` subject prefix, screen labels) is a `mail-templates.*` message key: an app translates or rewords it through its own catalogs. The error codes are registered with the framework's error registry.
+- Every user-facing text (problem titles and hints, issue messages, the `[Test]` subject prefix, screen labels) is a `mail-templates.*` message key. The package ships English only and registers it with `app.addMessages()`; an app translates or rewords a key by adding its own catalog with `app.addMessages(defineMessages('de', { … }))` from one of its providers' `boot()` (for the same key and locale, the catalog registered later wins). The framework doesn't load a `lang/<locale>/` folder by itself yet. The error codes are registered with the framework's error registry.
 - One info log line per save, publish, unpublish and test mail (key, locale, version, actor id; never the wording, data or recipient).
 
 ## Install
@@ -104,7 +104,13 @@ PostgreSQL (with row-level security as a non-owner role) and SQLite are tested i
 
 ## Security
 
-**A UI that shows previews must render them in a sandboxed frame.** The package registers no editor screen in 0.1; any UI that previews (your own, or ui's future editor) uses `PREVIEW_SANDBOX` (exported): `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no loads except https and `cid:` images, inline styles only). A UI that can't do that shows the HTML as code, as the history screen does.
+**A UI that shows previews must render them in a sandboxed frame.** The package registers no editor screen in 0.1; any UI that previews (your own, or ui's future editor) shows the preview only in `<iframe sandbox="" srcdoc="…">` with this CSP (no scripts, no forms, no loads except https and `cid:` images, inline styles only):
+
+```text
+default-src 'none'; img-src https: cid:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'
+```
+
+The package defines this contract as `PREVIEW_SANDBOX` (`src/screens.ts`), but 0.1.0 doesn't export it from `@strutvane/mail-templates`, so copy the values above for now ([#9](https://github.com/vishwajit-vm/strutvane-mail-templates/issues/9) tracks exporting it). A UI that can't do that shows the HTML as code, as the history screen does.
 
 See [docs/threat-model.md](docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
 
