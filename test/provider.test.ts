@@ -81,7 +81,9 @@ describe('MailTemplatesServiceProvider', () => {
     expect(response.status).toBe(202)
     const counted = keys.filter((key) => key.startsWith('mail-templates:'))
     expect(counted).toHaveLength(2)
-    expect(counted.join(' ')).not.toContain('ada')
+    // Assert the shape, not the absence of "ada": a random 32-hex-digit hash contains "ada" in
+    // about one run in 70 (two keys), which made this test flaky in CI.
+    for (const key of counted) expect(key).toMatch(/^mail-templates:test:(user|to):[0-9a-f]{32}$/)
   })
 
   it('warns once per missing table at boot', async () => {
