@@ -334,6 +334,32 @@ describe('TestMailLimiter', () => {
     expect(keyedHash(secret, 'x')).toHaveLength(32)
   })
 
+  it('never gives back the unit that went over, and no counter drops below zero', async () => {
+    const { clock, store } = setup(1)
+    const limiter = new TestMailLimiter(1, () => store, secret)
+    const [userKey, toKey] = limiter.keys('t1', '1', 'a@x.test')
+    expect(await limiter.take('t1', '1', 'a@x.test')).toBe(true)
+    expect(await limiter.take('t1', '1', 'a@x.test')).toBe(false)
+    // The user key went over and stays over; the recipient key was never reached.
+    expect(await store.get(userKey ?? '')).toBe(2)
+    expect(await store.get(toKey ?? '')).toBe(1)
+    // A window that ends between counting and giving back: the give-back is clamped at zero.
+    clock.advance(60_000)
+    const slow = Object.create(store) as typeof store
+    slow.increment = async (key, by, ttl) => {
+      if (key === toKey && by === 1) {
+        clock.advance(60_000)
+        return 5
+      }
+      return store.increment(key, by, ttl)
+    }
+    const racing = new TestMailLimiter(1, () => slow, secret)
+    expect(await racing.take('t1', '1', 'a@x.test')).toBe(false)
+    expect(await store.get(userKey ?? '')).toBe(0)
+    expect(await limiter.take('t1', '1', 'a@x.test')).toBe(true)
+    expect(await limiter.take('t1', '1', 'a@x.test')).toBe(false)
+  })
+
   it('gives back what it counted when the store fails, and passes the error on', async () => {
     const { store } = setup(5)
     let calls = 0
@@ -403,6 +429,11 @@ describe('screens', () => {
         },
       }) as unknown as PolicyRegistry
     expect(await screenRegistrations(settings, throwing, false)[0]?.visible?.(context)).toBe(false)
+    // A registry that can't be resolved (not bound yet) hides the screen too.
+    const unbound = (): PolicyRegistry => {
+      throw new Error('PolicyRegistryToken is not bound')
+    }
+    expect(await screenRegistrations(settings, unbound, false)[0]?.visible?.(context)).toBe(false)
   })
 
   it('validates uiPath and permissions.view', () => {
@@ -449,6 +480,7 @@ describe('code rules', () => {
     const messages = readFileSync(join(import.meta.dirname, '..', 'src', 'messages.ts'), 'utf8')
     expect(messages.match(/\bformatMessage\(/g)).toHaveLength(1)
     expect(messages).toContain('formatMessage(template, params')
-    expect(messages).toContain('`${prefix} ${subject}`')
+    // The prefix is joined to the subject outside the formatter.
+    expect(messages).toContain(['`$', '{prefix} $', '{subject}`'].join(''))
   })
 })

@@ -191,6 +191,9 @@ export const MAIL_TEMPLATES_MESSAGES: Readonly<Record<string, string>> = Object.
   'mail-templates.test.prefix': '[Test]',
 })
 
+/** The longest test prefix kept, in code points. */
+export const MAX_TEST_PREFIX = 40
+
 /**
  * The subject of a test mail: the catalog's prefix (in `locale`, the template's) and the rendered
  * subject, joined with a space. The subject is never passed to a message formatter.
@@ -199,7 +202,16 @@ export const MAIL_TEMPLATES_MESSAGES: Readonly<Record<string, string>> = Object.
  * testSubject(t, 'Welcome, Ada', 'en') // '[Test] Welcome, Ada'
  */
 export function testSubject(t: Translate, subject: string, locale?: string): string {
-  const prefix = t(`${MESSAGE_PREFIX}test.prefix`, {}, locale).trim()
+  // An app's catalog could hold anything: control characters out (a subject is a header), and
+  // at most 40 code points.
+  const prefix = [
+    ...t(`${MESSAGE_PREFIX}test.prefix`, {}, locale)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes.
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '')
+      .trim(),
+  ]
+    .slice(0, MAX_TEST_PREFIX)
+    .join('')
   return prefix === '' ? subject : `${prefix} ${subject}`
 }
 

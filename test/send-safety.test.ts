@@ -11,6 +11,7 @@ import { compileParts, MAX_MARKUP_BYTES, renderCompiled } from '../src/compose.t
 import { defineMailTemplate } from '../src/definition.ts'
 import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
+import { checkTest } from '../src/input.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
 import { recipientKey } from '../src/rate-limit.ts'
 import { PREVIEW_SANDBOX } from '../src/screens.ts'
@@ -474,6 +475,14 @@ describe('follow-up review', () => {
   it('counts every spelling of one mailbox against one recipient budget', async () => {
     expect(recipientKey('Ada+test@example.com')).toBe('ada@example.com')
     expect(recipientKey('+ada@example.com')).toBe('+ada@example.com')
+    // Other spellings of one mailbox share its budget.
+    expect(recipientKey('ada@example.com.')).toBe('ada@example.com')
+    expect(recipientKey('A.d.a+x@GoogleMail.com.')).toBe('ada@gmail.com')
+    expect(recipientKey('a.da@gmail.com')).toBe(recipientKey('ada@googlemail.com'))
+    // A quoted local part is one more spelling: test mails refuse it.
+    expect(() => checkTest({ to: '"ada"@example.com' })).toThrow()
+    // Dots elsewhere still matter.
+    expect(recipientKey('a.da@example.com')).toBe('a.da@example.com')
     const t = await mailApp({ settings: { testMailsPerMinute: 2 } })
     const send = (who: ReturnType<typeof actor>, to: string) =>
       t.json('POST', `${BASE}/account.welcome/en/test`, { actor: who, body: { to } })

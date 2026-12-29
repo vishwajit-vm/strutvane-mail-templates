@@ -17,7 +17,7 @@ import {
   POLICY_PATH,
   POLICY_SOURCE,
 } from '../src/install/stubs.ts'
-import installerDefault, { installer, tenancyEnabledIn } from '../src/installer.ts'
+import installerDefault, { installer, tenancyEnabledIn, withoutComments } from '../src/installer.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { tempDir } from './helpers/app.ts'
 
@@ -247,15 +247,66 @@ describe('installer', () => {
     expect(read(off, MIGRATION_PATH)).not.toContain('t.tenant(')
   })
 
-  it('reads enabled as a literal, missing, or computed', () => {
+  it('refuses a tenancy config it cannot read (another file type) without a flag', async () => {
+    const root = skeleton()
+    writeFileSync(join(root, 'config', 'tenancy.js'), 'export default { enabled: false }\n')
+    const outcome = await runInstaller(installer, { projectRoot: root }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(String(outcome ?? '')).toMatch(/--tenancy or --no-tenancy/)
+    expect(() => read(root, MIGRATION_PATH)).toThrow()
+    await runInstaller(installer, { projectRoot: root, answers: { tenancy: false } })
+    expect(read(root, MIGRATION_PATH)).not.toContain('t.tenant(')
+  })
+
+  it('refuses when a folder is nested deeper than the scan checks', async () => {
+    const root = skeleton()
+    const deep = join(root, 'database', 'migrations', ...'abcdefghij'.split(''))
+    mkdirSync(deep, { recursive: true })
+    writeFileSync(join(deep, 'x.ts'), "schema.create('mail_templates', () => {})")
+    const outcome = await runInstaller(installer, { projectRoot: root }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(String(outcome ?? '')).toMatch(/nested more than 8 folders deep/)
+    expect(() => read(root, MIGRATION_PATH)).toThrow()
+  })
+
+  it('reads enabled only as one plain literal; anything else is computed', () => {
     expect(tenancyEnabledIn('export default { enabled: true }')).toBe(true)
     expect(tenancyEnabledIn('export default { enabled: false as const }')).toBe(false)
-    expect(tenancyEnabledIn("export default { column: 'team_id' }")).toBe(false)
+    // No enabled at all: it may come from a shared object, so the installer can't tell.
+    expect(tenancyEnabledIn("export default { column: 'team_id' }")).toBe('computed')
+    expect(tenancyEnabledIn('export default defineTenancy(shared)')).toBe('computed')
+    // Quoted, computed and spread keys.
+    expect(tenancyEnabledIn("export default { 'enabled': true }")).toBe('computed')
+    expect(tenancyEnabledIn('export default { "enabled": false, enabled: false }')).toBe('computed')
+    expect(tenancyEnabledIn('export default { ["enabled"]: true }')).toBe('computed')
+    expect(tenancyEnabledIn('export default { [enabled]: true }')).toBe('computed')
+    expect(tenancyEnabledIn('export default { enabled: false, ...shared }')).toBe('computed')
     expect(tenancyEnabledIn("({ enabled: process.env['T'] === '1' })")).toBe('computed')
     expect(tenancyEnabledIn('({ enabled })')).toBe('computed')
     expect(tenancyEnabledIn('({ column, enabled, })')).toBe('computed')
     expect(tenancyEnabledIn('({ enabled: true, other: { enabled: false } })')).toBe('computed')
     // Another key that merely ends in "enabled" is not it.
     expect(tenancyEnabledIn('({ rlsEnabled: x, enabled: true })')).toBe(true)
+  })
+
+  it('removes comments but not a // inside a string', () => {
+    const code = withoutComments(
+      '/* enabled: true */ const u = \'https://x.test\' // enabled: true\nexport default { enabled: false, note: "a//b", t: `c//d` }',
+    )
+    expect(code).not.toContain('enabled: true')
+    expect(code).toContain("'https://x.test'")
+    expect(tenancyEnabledIn(code)).toBe(false)
+    // Before: everything after the // in the URL was dropped, hiding a second enabled.
+    expect(
+      tenancyEnabledIn(
+        withoutComments("const u = 'https://x.test'; export default { enabled: true }\n"),
+      ),
+    ).toBe(true)
+    expect(withoutComments("'a\\'b' // c")).toBe("'a\\'b' ")
+    expect(withoutComments('x /* open')).toBe('x ')
   })
 })

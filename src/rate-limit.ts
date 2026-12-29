@@ -18,8 +18,11 @@
  * `KeyringToken.derive('mail-templates.rate-limit')`: the cache never holds a recipient address,
  * and the same address maps to the same key in every process.
  *
- * Fixed windows: the first mail starts a 60-second counter. A refused mail counts against nobody:
- * the counters it raised are given back.
+ * Fixed windows: the first mail starts a 60-second counter. A refused mail counts against nobody
+ * else: the counters it raised below the limit are given back. The counter that went over the
+ * limit keeps its extra unit (that window is used up anyway, and its expiry never moves), and a
+ * give-back never leaves a counter below zero: one landing after the window expired would start
+ * the next window negative and raise its limit.
  *
  * @module
  */
@@ -90,42 +93,61 @@ export class TestMailLimiter {
    */
   async take(tenant: string | undefined, userId: string, to: string): Promise<boolean> {
     const store = this.#store()
+    // Keys counted below the limit: the only ones a refusal or a failure gives back.
     const counted: string[] = []
-    let allowed = true
     try {
       for (const key of this.keys(tenant, userId, to)) {
         const count = await store.increment(key, 1, WINDOW_SECONDS)
-        counted.push(key)
         if (count > this.#perMinute) {
-          allowed = false
-          break
+          await giveBack(store, counted)
+          return false
         }
+        counted.push(key)
       }
     } catch (error) {
       await giveBack(store, counted)
       throw error
     }
-    if (!allowed) await giveBack(store, counted)
-    return allowed
+    return true
   }
 }
 
-/** Give back the units a refused (or failed) mail took; best effort, a missed one only expires. */
+/**
+ * Give back the units a refused (or failed) mail took below the limit; best effort, a missed one
+ * only expires. A give-back that lands after its window expired would start the next window at
+ * -1: it is undone at once, so no counter stays below zero.
+ */
 async function giveBack(store: CacheStore, keys: readonly string[]): Promise<void> {
-  for (const key of keys) await store.increment(key, -1, WINDOW_SECONDS).catch(() => undefined)
+  for (const key of keys) {
+    const left = await store.increment(key, -1, WINDOW_SECONDS).catch(() => 0)
+    if (left < 0) await store.increment(key, -left, WINDOW_SECONDS).catch(() => undefined)
+  }
 }
 
+/** Domains where dots in the local part don't matter and that are one mailbox together. */
+const DOTLESS_DOMAINS: ReadonlySet<string> = new Set(['gmail.com', 'googlemail.com'])
+
 /**
- * The per-recipient key of an address: the local part lower-cased and without a `+suffix`, the
- * domain lower-cased, so `Ada@x`, `ADA@X` and `ada+1@x` (one mailbox at most providers) share
- * one budget. Only the key: the mail goes to the address as typed.
+ * The per-recipient key of an address, so spellings of one mailbox share one budget: the local
+ * part lower-cased and without a `+suffix`, the domain lower-cased and without a trailing dot;
+ * for Gmail, dots in the local part dropped and `googlemail.com` read as `gmail.com`. Only the
+ * key: the mail goes to the address as typed.
  *
  * @example
- * recipientKey('Ada+test@Example.com') // 'ada@example.com'
+ * recipientKey('A.da+test@GoogleMail.com.') // 'ada@gmail.com'
  */
 export function recipientKey(address: string): string {
   const at = address.lastIndexOf('@')
-  const local = address.slice(0, at).toLowerCase()
+  let local = address.slice(0, at).toLowerCase()
+  let domain = address
+    .slice(at + 1)
+    .toLowerCase()
+    .replace(/\.+$/, '')
   const plus = local.indexOf('+')
-  return `${plus > 0 ? local.slice(0, plus) : local}${address.slice(at).toLowerCase()}`
+  if (plus > 0) local = local.slice(0, plus)
+  if (DOTLESS_DOMAINS.has(domain)) {
+    local = local.replaceAll('.', '')
+    domain = 'gmail.com'
+  }
+  return `${local}@${domain}`
 }

@@ -101,6 +101,7 @@ const AUTHOR_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
 export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
   const { service } = options
   const t = options.translate ?? englishText
+  let mismatchLogged = false
   const limiter = new TestMailLimiter(
     service.settings.testMailsPerMinute,
     options.rateStore,
@@ -118,9 +119,13 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
       // The other way round (a team, tenancy off) the service refuses every database access with
       // 503; checked here too so nothing at all is served (a draft preview reads no table).
       if (!options.tenancy && currentTenant() !== undefined) {
-        options.logger.warn('mail-templates: a team is current but tenancy reads as off', {
-          hint: 'Turn tenancy on in config/tenancy.ts (and install the tables with --tenancy).',
-        })
+        // Once per process: otherwise every team member's request would write one line.
+        if (!mismatchLogged) {
+          mismatchLogged = true
+          options.logger.warn('mail-templates: a team is current but tenancy reads as off', {
+            hint: 'Turn tenancy on in config/tenancy.ts (and install the tables with --tenancy).',
+          })
+        }
         return problem('mail_templates_unavailable', t)
       }
       return await work(ctx.user, options.policies())

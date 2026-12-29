@@ -26,6 +26,8 @@ import {
   createTranslator,
   MAIL_TEMPLATES_MESSAGES,
   MAIL_TEMPLATES_MESSAGES_EN,
+  MAX_TEST_PREFIX,
+  testSubject,
 } from '../src/messages.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { checkData, sampleProblem, urlValue, type Variables } from '../src/variables.ts'
@@ -192,9 +194,12 @@ describe('follow-up 6: a current team while tenancy reads as off is refused', ()
       )
       expect(response.body).toMatchObject({ status: 503, code: 'mail_templates_unavailable' })
     }
-    expect(t.logger.messages('warn')).toContain(
-      'mail-templates: a team is current but tenancy reads as off',
-    )
+    // Logged once per process, not once per request.
+    expect(
+      t.logger
+        .messages('warn')
+        .filter((line) => line === 'mail-templates: a team is current but tenancy reads as off'),
+    ).toHaveLength(1)
     // Nothing was written for the team: still one version, app-wide.
     const versions = await t.json('GET', `${BASE}/account.welcome/en/versions`, { actor: admin })
     expect(versions.body).toMatchObject({ data: [{ version: 1 }] })
@@ -355,5 +360,15 @@ describe('follow-up 1: every user-facing text is a mail-templates.* catalog key'
       '[Probe] Hallo {name} Ada',
       '[Test] Welcome, Ada',
     ])
+  })
+
+  it('keeps control characters out of a catalog prefix and caps its length', () => {
+    const t = (key: string) =>
+      key === 'mail-templates.test.prefix' ? `[T\r\nBcc: x]${'y'.repeat(80)}` : ''
+    const subject = testSubject(t, 'Hello')
+    expect(subject).not.toMatch(/[\r\n]/)
+    expect(subject.startsWith('[TBcc: x]')).toBe(true)
+    expect([...subject.slice(0, subject.length - ' Hello'.length)]).toHaveLength(MAX_TEST_PREFIX)
+    expect(testSubject(() => '\u0007 ', 'Hello')).toBe('Hello')
   })
 })

@@ -155,7 +155,13 @@ async function scanDir(
       }
     }
     if (isDirectory) {
-      if (entry.name === 'node_modules' || depth >= MAX_DEPTH) continue
+      if (entry.name === 'node_modules') continue
+      // Deeper than the bound is a folder we didn't check: fail closed, like an unreadable one.
+      if (depth >= MAX_DEPTH)
+        throw new MailTemplatesInstallError(
+          'scan_failed',
+          `install:mail-templates did not check ${path}: it is nested more than ${MAX_DEPTH} folders deep (or a link loops). Move it up or remove the link, then run it again.`,
+        )
       await scanDir(root, path, skip, depth + 1, found)
       continue
     }

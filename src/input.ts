@@ -146,7 +146,9 @@ export function checkTest(body: unknown): TestInput {
  * answer all see this form, so a policy comparing strings can't be passed by case or Unicode.
  */
 function normalizeAddress(value: string): string | undefined {
-  if (!isValidAddress(value)) return undefined
+  // A quoted local part ("a b"@x) is one more spelling of a mailbox the per-recipient limit
+  // would have to fold; a test recipient never needs one.
+  if (value.includes('"') || !isValidAddress(value)) return undefined
   const at = value.lastIndexOf('@')
   if (at <= 0) return undefined
   let domain: string

@@ -147,8 +147,15 @@ export function screenRegistrations(
   policies: () => PolicyRegistry,
   tenancy: boolean,
 ): ScreenRegistration[] {
-  const visible = (context: ScreenVisibilityContext): Promise<boolean> =>
-    mayTemplate(policies(), 'viewAny', context.actor)
+  const visible = async (context: ScreenVisibilityContext): Promise<boolean> => {
+    let registry: PolicyRegistry
+    try {
+      registry = policies()
+    } catch {
+      return false
+    }
+    return mayTemplate(registry, 'viewAny', context.actor)
+  }
   return [
     {
       audience: tenancy ? 'tenant' : 'any',

@@ -94,12 +94,19 @@ async function writeOnce(ctx: DevkitInstallContext, path: string, source: string
   else await ctx.fs.write(path, source)
 }
 
+/** Other spellings of the tenancy config the installer can't read: their presence means "unknown". */
+const OTHER_TENANCY_FILES: readonly string[] = Object.freeze(
+  ['js', 'mjs', 'cjs', 'mts', 'cts'].map((extension) => `config/tenancy.${extension}`),
+)
+
 /**
  * Does the app use tenancy, and with which column? An explicit answer (`--tenancy` /
- * `--no-tenancy`) wins; otherwise `config/tenancy.ts`, and its `column` (default `tenant_id`).
+ * `--no-tenancy`) wins; otherwise `config/tenancy.ts` (no file: off), and its `column` (default
+ * `tenant_id`).
  *
- * @throws MailTemplatesInstallError `tenancy_unknown` when the file computes `enabled` and no
- * flag was given
+ * @throws MailTemplatesInstallError `tenancy_unknown` when the file doesn't say `enabled: true`
+ * or `enabled: false` plainly (it computes it, spreads another object, or is another file type)
+ * and no flag was given
  */
 async function tenancyOf(
   ctx: DevkitInstallContext,
@@ -109,38 +116,81 @@ async function tenancyOf(
   const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
   const answer = ctx.answers['tenancy']
   if (typeof answer === 'boolean') return { tenancy: answer, column }
-  const enabled = tenancyEnabledIn(code)
+  let enabled: boolean | 'computed' = exists ? tenancyEnabledIn(code) : false
+  if (!exists)
+    for (const other of OTHER_TENANCY_FILES) if (await ctx.fs.exists(other)) enabled = 'computed'
   if (enabled === 'computed')
     throw new MailTemplatesInstallError(
       'tenancy_unknown',
-      'install:mail-templates stopped: config/tenancy.ts computes enabled (from the environment, say), so the installer cannot tell whether the tables need a tenant column. Run it again with --tenancy or --no-tenancy. Nothing was changed.',
+      'install:mail-templates stopped: config/tenancy does not say enabled: true or enabled: false plainly (it computes it, say from the environment), so the installer cannot tell whether the tables need a tenant column. Run it again with --tenancy or --no-tenancy. Nothing was changed.',
     )
   return { tenancy: enabled, column }
 }
 
 /**
- * What `config/tenancy.ts` (comments removed) says about `enabled`: a literal `true` or `false`,
- * `false` when it doesn't mention it (the framework's default), and `computed` for anything else
- * (`env('TENANCY') === 'on'`, a variable, a shorthand property). Pure.
+ * What `config/tenancy.ts` (comments removed) says about `enabled`: `true` or `false` only when
+ * it holds exactly one unquoted `enabled: true` or `enabled: false` and nothing that could set
+ * it another way (a spread, a quoted or computed key, a shorthand property); `computed` for
+ * anything else, a file without `enabled` included (it may come from a shared object). Fails
+ * closed: a wrong `false` would give a tenancy app tables without the tenant column. Pure.
  *
  * @example
  * tenancyEnabledIn("export default defineConfig(() => ({ enabled: true }))") // true
  * tenancyEnabledIn("({ enabled: env.boolean('TENANCY') })") // 'computed'
  */
 export function tenancyEnabledIn(code: string): boolean | 'computed' {
+  // A spread can set enabled from elsewhere; a quoted or computed key is enabled in disguise.
+  if (code.includes('...') || /['"`]enabled['"`]|\[\s*['"`]?enabled/.test(code)) return 'computed'
   const values = [...code.matchAll(/(?<![\w$.])enabled\s*:\s*([^,}\n]*)/g)].map((match) =>
-    (match[1] ?? '').trim().replace(/\s+as\s+const$/, ''),
+    (match[1] ?? '').trim().replace(/ as const$/, ''),
   )
   // A shorthand property (`{ enabled }`, `{ column, enabled, }`) reads a variable.
-  const shorthand = /[{,]\s*enabled\s*[,}]/.test(code)
-  if (values.length === 0) return shorthand ? 'computed' : false
-  if (shorthand || values.length > 1) return 'computed'
+  if (/[{,]\s*enabled\s*[,}]/.test(code) || values.length !== 1) return 'computed'
   if (values[0] === 'true') return true
   if (values[0] === 'false') return false
   return 'computed'
 }
 
-/** Remove comments: the skeleton's own comment mentions `enabled: true` in prose. */
-function withoutComments(code: string): string {
-  return code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1')
+/**
+ * Remove line and block comments outside string literals (the skeleton's own comment mentions
+ * `enabled: true` in prose; a `//` inside a string is not a comment). One linear pass.
+ */
+export function withoutComments(code: string): string {
+  let out = ''
+  let index = 0
+  let quote: string | undefined
+  while (index < code.length) {
+    const char = code[index] ?? ''
+    const next = code[index + 1] ?? ''
+    if (quote !== undefined) {
+      out += char
+      if (char === '\\') {
+        out += next
+        index += 2
+        continue
+      }
+      if (char === quote) quote = undefined
+      index++
+      continue
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char
+      out += char
+      index++
+      continue
+    }
+    if (char === '/' && next === '/') {
+      const end = code.indexOf('\n', index)
+      index = end === -1 ? code.length : end
+      continue
+    }
+    if (char === '/' && next === '*') {
+      const end = code.indexOf('*/', index + 2)
+      index = end === -1 ? code.length : end + 2
+      continue
+    }
+    out += char
+    index++
+  }
+  return out
 }
