@@ -94,7 +94,7 @@ The data is type-checked against the variables (`html` values must be `SafeHtml`
 
 ## Config
 
-`config/mail-templates.ts` (every key has a safe default): `defaultLocale`, `fallbackLocale`, `locales` (`null` = the locales each template has a code default in; list more to let teams add languages), `maxVersions` (50), `maxTemplateBytes` (100,000), `maxRenderedBytes` (1,000,000), `maxListItems` (200), `testMailsPerMinute` (5), `testMailer`, `path` (`/api/_mail-templates`), `routes` (`true`), `allowHttp` (`false`), `uiPath` (`/mail-templates`, the history screen's path), `permissions: { view }` (`mail_templates.view`, the screen's permission). See [docs/usage.md](docs/usage.md).
+`config/mail-templates.ts` (every key has a safe default): `defaultLocale`, `fallbackLocale`, `locales` (`null` = the locales each template has a code default in; list more to let teams add languages), `maxVersions` (50), `maxTemplateBytes` (100,000), `maxRenderedBytes` (1,000,000), `maxListItems` (200), `testMailsPerMinute` (5), `testMailer`, `path` (`/api/_mail-templates`), `routes` (`true`), `allowHttp` (`false`), `uiPath` (`/mail-templates`, the history screen's path), `permissions: { view }` (`mail_templates.view`, the screen's permission). See [docs/usage.md](https://github.com/vishwajit-vm/strutvane-mail-templates/blob/main/docs/usage.md).
 
 **Test-mail limits** (`testMailsPerMinute` per user in a team and per recipient mailbox) are counted in the framework's rate-limit store (`RateLimitStoreToken`), so every process of the app shares them when that store is shared (Redis, the database). The keys are HMACs of the user and the mailbox under a subkey derived from the app key (`KeyringToken`), so the store never holds an address. With the default in-memory store each process counts alone; the provider says so at boot.
 
@@ -106,7 +106,7 @@ PostgreSQL (with row-level security as a non-owner role) and SQLite are tested i
 
 **A UI that shows previews must render them in a sandboxed frame.** The package registers no editor screen in 0.1; any UI that previews (your own, or ui's future editor) uses `PREVIEW_SANDBOX` (`import { PREVIEW_SANDBOX } from '@strutvane/mail-templates'`, from 0.1.1): `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no loads except https and `cid:` images, inline styles only). A UI that can't do that shows the HTML as code, as the history screen does.
 
-See [docs/threat-model.md](docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
+See [docs/threat-model.md](https://github.com/vishwajit-vm/strutvane-mail-templates/blob/main/docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
 
 ## Not in 0.1
 
