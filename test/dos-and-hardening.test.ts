@@ -4,7 +4,7 @@
  * invented locales, links whose host a value decides, `html` values in attributes, invisible
  * characters, echoed request keys, and the compile cache's safety.
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { CompileCache } from '../src/compile-cache.ts'
 import { compileParts, renderCompiled, SubjectError } from '../src/compose.ts'
@@ -236,7 +236,7 @@ describe('the sanitiser stays linear', () => {
     )
   })
 
-  it('every hostile shape of a given size sanitises in bounded time (fuzz)', () => {
+  it('every hostile shape of a given size sanitises in bounded time (fuzz)', async () => {
     const shapes = fc.constantFrom(
       '<b>',
       '</i>',
@@ -251,7 +251,7 @@ describe('the sanitiser stays linear', () => {
       '&#',
       '<p title=',
     )
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(shapes, { minLength: 1, maxLength: 20 }), (parts) => {
         const input = parts.join('').repeat(Math.ceil(20_000 / parts.join('').length))
         expect(timed(() => sanitizeHtml(input))).toBeLessThan(5_000)
