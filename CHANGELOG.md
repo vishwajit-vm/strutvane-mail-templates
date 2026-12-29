@@ -1,0 +1,1 @@
+# @strutvane/mail-templates
