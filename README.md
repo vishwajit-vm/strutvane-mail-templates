@@ -1,6 +1,10 @@
 # strutvane-mail-templates
 
-> **Status: 0.1 in development** (branch `feat/mail-templates-0.1`, not on npm yet). Design: hub [RFC-0036](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0036-mail-templates.md) (accepted, hub#89).
+[![npm](https://img.shields.io/npm/v/@strutvane/mail-templates)](https://www.npmjs.com/package/@strutvane/mail-templates)
+
+**npm:** [`@strutvane/mail-templates`](https://www.npmjs.com/package/@strutvane/mail-templates) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
+> **Status:** 0.1.0 is released on npm; changes are listed in the [CHANGELOG](CHANGELOG.md). Design: hub [RFC-0036](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0036-mail-templates.md) (accepted, hub#89).
 
 **Editable transactional mail templates** for [Strutvane](https://github.com/vishwajit-vm/strutvane) apps, in the spirit of spatie/laravel-database-mail-templates: you declare each mail in code with typed variables and a default wording; each team (tenant) can change the wording, preview it, send itself a test, publish it and roll it back, without being able to run code or break your HTML.
 
