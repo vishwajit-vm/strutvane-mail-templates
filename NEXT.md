@@ -54,7 +54,7 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, accepted in h
 
 ## Next
 
-1. Gate `npm ci` + `npm run ci` 3x in a row on the branch head (lane a); numbers go here.
+1. Done: gate `npm ci` + `npm run ci` 3x in a row green on 2b9ac97 (lane a, 29 Dec 14:21–14:24 IST): 396/396 each, coverage 96.0–96.1 / 92.0–92.1 / 95.5 / 97.1 (statements/branches/functions/lines), build OK (*agent-reported*). The coordinator re-runs it.
 2. PR #1: RFC-0036 is accepted; the coordinator re-runs the gate, then merges (don't merge from an agent).
 3. Add the repo to tooling's `manifest.json` (then `sync.mjs` keeps the synced files current).
 4. 0.2: a MySQL 8.4 CI leg once the ORM has a row lock (gap 8).
