@@ -3,7 +3,7 @@
  * (parse5) reading the output finds only allowlisted elements and attributes, safe URLs, no
  * comments, and sanitising the output again changes nothing (idempotence).
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { type DefaultTreeAdapterMap, parseFragment } from 'parse5'
 import { describe, expect, it } from 'vitest'
 import { sanitizeStyle } from '../src/html/css.ts'
@@ -260,8 +260,8 @@ describe('sanitizeHtml: invariants (fuzz)', () => {
     'data:',
   )
 
-  it('never emits anything outside the allowlist and is idempotent', () => {
-    fc.assert(
+  it('never emits anything outside the allowlist and is idempotent', async () => {
+    await fc.assert(
       fc.property(fc.array(fragments, { maxLength: 60 }), (parts) => {
         const input = parts.join('')
         const once = sanitizeHtml(input).html
@@ -273,8 +273,8 @@ describe('sanitizeHtml: invariants (fuzz)', () => {
     )
   })
 
-  it('never throws on arbitrary strings', () => {
-    fc.assert(
+  it('never throws on arbitrary strings', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 400 }), (input) => {
         const once = sanitizeHtml(input).html
         expect(violations(once)).toEqual([])

@@ -4,7 +4,7 @@
  * carries a value's markup).
  */
 import { SafeHtml, trustedHtml } from '@strutvane/framework'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { checkTemplate } from '../src/template/check.ts'
 import { lineColumn, MAX_DEPTH, MAX_TAGS, parseTemplate } from '../src/template/parse.ts'
@@ -108,8 +108,8 @@ describe('parseTemplate', () => {
     expect(lineColumn('abc', 0)).toEqual({ line: 1, column: 1 })
   })
 
-  it('never throws and stays linear on arbitrary input (fuzz)', () => {
-    fc.assert(
+  it('never throws and stays linear on arbitrary input (fuzz)', async () => {
+    await fc.assert(
       fc.property(
         fc.string({
           unit: fc.constantFrom('{', '}', '#', '^', '/', '!', '@', 'a', ' ', '\n', '&', '>'),
@@ -122,7 +122,7 @@ describe('parseTemplate', () => {
       ),
       { numRuns: 2000 },
     )
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 500 }),
         (source) => typeof parseTemplate(source).ok === 'boolean',
@@ -249,8 +249,8 @@ describe('renderNodes', () => {
     ).toThrow(RenderError)
   })
 
-  it('never lets a text value produce markup (property)', () => {
-    fc.assert(
+  it('never lets a text value produce markup (property)', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 200 }), (value) => {
         const out = render('<p>{{ name }}</p>', { ...DATA, name: value })
         expect(out.slice(3, -4)).not.toMatch(/[<>"']/)
