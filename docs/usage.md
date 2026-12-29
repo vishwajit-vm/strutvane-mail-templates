@@ -22,7 +22,7 @@ Kinds:
 | `text` | string | anywhere (no line breaks in the subject; invisible characters are removed from the subject) |
 | `number` | finite number or bigint | anywhere |
 | `boolean` | boolean | as a section only |
-| `url` | `https:`, `http:` or `mailto:` URL, at most 2,048 characters | anywhere; the only kind that may start an `href` or `src` |
+| `url` | `https:` or `mailto:` URL (`http:` only with `allowHttp: true`), at most 2,048 characters | anywhere; the only kind that may start an `href` or `src` |
 | `html` | `SafeHtml` (from `trustedHtml()` in your code) | the HTML part only, not in attributes; sanitised on its own when inserted (so it can't close the template's elements) and again with the whole mail |
 | `list` | array of objects with the declared fields, at most `maxListItems` | as a section only |
 

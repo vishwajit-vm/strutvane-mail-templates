@@ -1,6 +1,6 @@
 # NEXT.md: `feat/mail-templates-0.1`
 
-Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89).
+Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, accepted in hub#89, decision #172).
 
 ## Done
 
@@ -11,6 +11,18 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 - Security review (security-reviewer agent), two rounds: every finding fixed with a regression test for its class (`test/dos-and-hardening.test.ts`, `test/service.test.ts`), except the MySQL publish/prune race (documented limit, framework gap 8).
 - Tests (*agent-reported* until the coordinator re-runs them): 11 files, unit, attack-style, fuzz (parse5 as the reference parser), SQLite + PGlite, RLS as a runtime role, HTTP through a real app, installer through the devkit kit, type-level.
 - README, `docs/usage.md`, `docs/threat-model.md`.
+
+- RFC-0036 §17 follow-ups (29 Dec, commits 2e2398d..2d6b0eb on top of 831fd5c), each with tests (`test/follow-ups.test.ts` and the existing files):
+  1. Every user-facing text is a `mail-templates.*` catalog key (`src/messages.ts`: problem titles and hints, issue messages, attribute labels, query details, the `[Test]` prefix); codes registered with `ErrorRegistryToken`; the app's catalogs win, English is the fallback.
+  2. No editor screen; `PREVIEW_SANDBOX` stays exported.
+  3. History screen: permission `mail_templates.view` (setting `permissions.view`), visible only when `viewAny` allows, audience `tenant` with tenancy, path from `uiPath`.
+  4. Test-mail limits in `RateLimitStoreToken`, keys HMAC'd with a `KeyringToken.derive` subkey; boot warning when the store is the in-memory one.
+  5. `http:` refused by default (links, images, `url` values, `html` values); `allowHttp: true` opts in with a boot warning outside `local`.
+  6. Installer refuses table-name clashes (`src/install/clash.ts`) and a tenancy config it can't read without `--tenancy`/`--no-tenancy`; a request with a current team while tenancy reads off answers 503.
+  7. MySQL/MariaDB marked unsupported for 0.1 in the README (no CI leg).
+  8. One info log line per save, publish, unpublish (and test mail).
+  9. Framework peer floor `^0.5.8`.
+- Security review of that delta (security-reviewer): 0 critical, 0 high, 1 medium, 2 low, 7 info. Medium, both lows and four infos fixed with regression tests in 2d6b0eb; the other three infos documented (plain-text part links aren't checked; `allowHttp` for an http app URL; a store wrapping the in-memory one isn't detected by the boot warning).
 
 ## Implementation details that differ from the RFC draft (fold into RFC-0036 before acceptance)
 
@@ -33,7 +45,7 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 1. No `MailTemplateResolver` token (F9): only `TemplatedMailable` mails are editable.
 2. The framework's mail template renderer is not exported and has no sections: own engine.
 3. No shared HTML sanitiser (F20): own allowlist sanitiser.
-4. ui has no form/editor screen type: the `template-editor` screen entry is inert.
+4. ui has no form/editor screen type: no editor screen is registered in 0.1; editing is through the JSON API.
 5. Tenant helpers / `TenantRequiredError` (RFC-0029) not exported: matched by name.
 6. `MailQueueToken` unbound: test mails are sent synchronously.
 7. No `packageModel` (RFC-0029 item 8): one audited cast in `src/orm.ts`.
@@ -42,9 +54,10 @@ Branch progress for `@strutvane/mail-templates` 0.1 (hub RFC-0036, draft hub#89)
 
 ## Next
 
-1. Done: gate `npm ci` + `npm run ci` 3x green on d0ac481 (lane a, 29 Dec 04:13–04:21 IST): 361/361 each, coverage 96.8/92.9/96.5/97.9, build OK (*agent-reported*). The coordinator re-runs it.
-2. PR #1 "feat: @strutvane/mail-templates 0.1 (RFC-0036)" is open, held until RFC-0036 (hub#89) is accepted; don't merge before.
+1. Gate `npm ci` + `npm run ci` 3x in a row on the branch head (lane a); numbers go here.
+2. PR #1: RFC-0036 is accepted; the coordinator re-runs the gate, then merges (don't merge from an agent).
 3. Add the repo to tooling's `manifest.json` (then `sync.mjs` keeps the synced files current).
+4. 0.2: a MySQL 8.4 CI leg once the ORM has a row lock (gap 8).
 
 ## How to verify
 
