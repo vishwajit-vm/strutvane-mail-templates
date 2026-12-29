@@ -67,12 +67,7 @@ export interface ListVariable {
 
 /** Any declared variable. */
 export type VariableSpec =
-  | TextVariable
-  | NumberVariable
-  | BooleanVariable
-  | UrlVariable
-  | HtmlVariable
-  | ListVariable
+  TextVariable | NumberVariable | BooleanVariable | UrlVariable | HtmlVariable | ListVariable
 
 /** The declared variables of a template. */
 export type Variables = Readonly<Record<string, VariableSpec>>
