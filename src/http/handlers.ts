@@ -38,6 +38,7 @@ import { currentTenant } from '@strutvane/framework/database'
 import { isMailTemplatesError, isTenantRequired, MailTemplatesError } from '../errors.ts'
 import { checkEmpty, checkPreview, checkPublish, checkSave, checkTest } from '../input.ts'
 import { MailTemplateTestMail } from '../mailable.ts'
+import { englishText, type Translate, testSubject } from '../messages.ts'
 import { isLocale, isTemplateKey, VERSION_NUMBER } from '../names.ts'
 import { type MailTemplateAbility, mayTemplate } from '../policy.ts'
 import { TestMailLimiter } from '../rate-limit.ts'
@@ -64,6 +65,8 @@ export interface HandlerOptions {
   readonly rateStore: () => CacheStore
   /** The HMAC key of the limiter's cache keys (`KeyringToken.derive('mail-templates.rate-limit')`). */
   readonly rateSecret: Uint8Array
+  /** Renders `mail-templates.*` messages (the app's catalogs first; default: English). */
+  readonly translate?: Translate
 }
 
 /**
@@ -97,6 +100,7 @@ const AUTHOR_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
  */
 export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
   const { service } = options
+  const t = options.translate ?? englishText
   const limiter = new TestMailLimiter(
     service.settings.testMailsPerMinute,
     options.rateStore,
@@ -108,27 +112,27 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
     work: (user: AuthUser, registry: PolicyRegistry) => Promise<Response>,
   ): Promise<Response> => {
     try {
-      if (ctx.user === null) return problem('mail_templates_unauthenticated')
+      if (ctx.user === null) return problem('mail_templates_unauthenticated', t)
       if (options.tenancy && currentTenant() === undefined)
-        return problem('mail_templates_tenant_required')
+        return problem('mail_templates_tenant_required', t)
       // The other way round (a team, tenancy off) the service refuses every database access with
       // 503; checked here too so nothing at all is served (a draft preview reads no table).
       if (!options.tenancy && currentTenant() !== undefined) {
         options.logger.warn('mail-templates: a team is current but tenancy reads as off', {
           hint: 'Turn tenancy on in config/tenancy.ts (and install the tables with --tenancy).',
         })
-        return problem('mail_templates_unavailable')
+        return problem('mail_templates_unavailable', t)
       }
       return await work(ctx.user, options.policies())
     } catch (error) {
-      if (isMailTemplatesError(error)) return problemFrom(error)
-      if (isTenantRequired(error)) return problem('mail_templates_tenant_required')
+      if (isMailTemplatesError(error)) return problemFrom(error, t)
+      if (isTenantRequired(error)) return problem('mail_templates_tenant_required', t)
       if (isRequestError(error)) throw error
       options.logger.warn('mail-templates: a request failed', {
         error: error instanceof Error ? error.name : typeof error,
         code: errorCode(error),
       })
-      return problem('mail_templates_unavailable')
+      return problem('mail_templates_unavailable', t)
     }
   }
 
@@ -187,7 +191,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
       serve(ctx, async (user, registry) => {
         parseNoQuery(ctx.query)
         if (!(await mayTemplate(registry, 'viewAny', user)))
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         const all = await service.list()
         const data = []
         for (const summary of all)
@@ -211,7 +215,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         const { key, locale } = await target(ctx, registry, user, 'update')
         const input = checkSave(await ctx.body())
         if (input.publish && !(await mayTemplate(registry, 'publish', user, { key, locale })))
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         const actor = actorId(user)
         const saved = await service.save(key, locale, input, actor)
         audit('mail-templates: version saved', key, locale, saved.version, actor, {
@@ -254,7 +258,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
           input.kind === 'parts' &&
           !(await mayTemplate(registry, 'update', user, { key, locale }))
         )
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         return json(200, { data: await service.preview(key, locale, input) })
       }),
     test: (ctx) =>
@@ -263,9 +267,9 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         const { key, locale } = await target(ctx, registry, user)
         const input = checkTest(await ctx.body())
         if (!(await mayTemplate(registry, 'sendTest', user, { key, locale, to: input.to })))
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         if (!(await limiter.take(currentTenant(), String(user.id), input.to)))
-          return problem('mail_templates_rate_limited')
+          return problem('mail_templates_rate_limited', t)
         const preview = await service.preview(
           key,
           locale,
@@ -274,17 +278,19 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
             : { kind: 'version', version: input.version },
         )
         const mailer = options.mail().mailer(service.settings.testMailer ?? undefined)
-        await mailer.to(input.to).send(new MailTemplateTestMail(key, preview))
+        // The prefix in the template's locale (the mail is in that language, not the editor's).
+        const subject = testSubject(t, preview.subject, preview.locale)
+        await mailer.to(input.to).send(new MailTemplateTestMail(key, preview, subject))
         audit('mail-templates: test mail sent', key, locale, preview.version, actorId(user))
         return json(202, {
-          data: { to: input.to, subject: `[Test] ${preview.subject}`, version: preview.version },
+          data: { to: input.to, subject, version: preview.version },
         })
       }),
     history: (ctx) =>
       serve(ctx, async (user, registry) => {
         const query = parseHistoryQuery(ctx.query)
         if (!(await mayTemplate(registry, 'viewAny', user)))
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         const page = await service.history({
           ...(query.key === undefined ? {} : { key: query.key }),
           ...(query.locale === undefined ? {} : { locale: query.locale }),
@@ -299,13 +305,13 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
       serve(ctx, async (user, registry) => {
         parseNoQuery(ctx.query)
         if (!(await mayTemplate(registry, 'viewAny', user)))
-          return problem('mail_templates_forbidden')
+          return problem('mail_templates_forbidden', t)
         const entry = await service.historyEntry(ctx.param('id'))
         if (
           entry === undefined ||
           !(await mayTemplate(registry, 'view', user, { key: entry.key, locale: entry.locale }))
         )
-          return problem('mail_templates_not_found')
+          return problem('mail_templates_not_found', t)
         return json(200, { data: entry })
       }),
   }

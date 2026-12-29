@@ -269,7 +269,7 @@ export class MailTemplateService {
     throw new MailTemplatesError('mail_templates_unavailable', {
       message:
         'mail-templates: a team is current but tenancy reads as off (config/tenancy.ts), so app-wide templates are not served to it.',
-      hint: 'Turn tenancy on in config/tenancy.ts and reinstall with node strut install:mail-templates --tenancy before migrating, or run the code outside a team.',
+      hintKey: 'mail-templates.problem.tenancy_off.hint',
     })
   }
 

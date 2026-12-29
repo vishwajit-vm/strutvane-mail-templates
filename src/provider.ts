@@ -5,8 +5,9 @@
  * It connects to the app only through the framework's public seams (integration map):
  *
  * - **Container tokens:** its own `MailTemplateServiceToken` (what `mailTemplates()` returns);
- *   `PolicyRegistryToken`, `MailManagerToken`, `LoggerToken`, `ClockToken` and
- *   `ScreenRegistryToken` from the framework.
+ *   `PolicyRegistryToken`, `MailManagerToken`, `RateLimitStoreToken`, `KeyringToken`,
+ *   `MessagesToken`, `LoggerToken`, `ClockToken` and `ScreenRegistryToken` from the framework.
+ * - **Hooks:** `errors.register` (its problem codes, through `ErrorRegistryToken`).
  * - **HTTP + manifest:** the JSON API under `path` in the `api` group, and the history screen
  *   for `@strutvane/ui` with its `mail-templates.*` labels (`app.addMessages`).
  *
@@ -37,13 +38,15 @@ import {
 import type { Container } from '@strutvane/framework/core'
 import {
   ClockToken,
+  ErrorRegistryToken,
   LoggerToken,
+  MessagesToken,
   ScreenRegistryToken,
   systemClock,
 } from '@strutvane/framework/core'
-import { MailTemplatesError } from './errors.ts'
+import { MailTemplatesError, registerMailTemplatesErrors } from './errors.ts'
 import { createHandlers, type MailTemplatesHandlers } from './http/handlers.ts'
-import { MAIL_TEMPLATES_MESSAGES_EN } from './messages.ts'
+import { createTranslator, MAIL_TEMPLATES_MESSAGES_EN } from './messages.ts'
 import { rowModel, TEMPLATES_TABLE, VERSIONS_TABLE } from './orm.ts'
 import { RATE_KEY_PURPOSE } from './rate-limit.ts'
 import { MAIL_TEMPLATES_PACKAGE, screenRegistrations } from './screens.ts'
@@ -93,6 +96,9 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
         tenancy: tenancyOn(app),
         rateStore: () => rateStore(app.container),
         rateSecret: rateSecret(app),
+        translate: createTranslator(() =>
+          app.container.has(MessagesToken) ? app.make(MessagesToken) : undefined,
+        ),
       })
       return handlers
     }
@@ -130,6 +136,8 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
 
   override boot(app: Application): void {
     const settings = this.#settings ?? resolveSettings(undefined)
+    if (app.container.has(ErrorRegistryToken))
+      registerMailTemplatesErrors(app.make(ErrorRegistryToken))
     const logger = app.make(LoggerToken).child({ module: 'mail-templates' })
     for (const table of [TEMPLATES_TABLE, VERSIONS_TABLE]) {
       try {

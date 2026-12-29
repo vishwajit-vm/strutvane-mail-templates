@@ -4,12 +4,29 @@
  * messages from the `mail-templates.*` catalog. One `describe` per follow-up.
  */
 import { trustedHtml } from '@strutvane/framework'
+import type { ValidationIssue } from '@strutvane/framework/contracts'
+import { createMessages, defineMessages, ErrorRegistryToken } from '@strutvane/framework/core'
 import { runWithTenant } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
 import { compileParts, renderCompiled } from '../src/compose.ts'
 import { defineMailTemplate } from '../src/definition.ts'
-import { MailTemplatesError } from '../src/errors.ts'
+import {
+  invalid,
+  issue,
+  localizeIssue,
+  MailTemplatesError,
+  PROBLEMS,
+  problemKey,
+  registerMailTemplatesErrors,
+} from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
+import { problem, problemFrom } from '../src/http/respond.ts'
+import { MailTemplateTestMail } from '../src/mailable.ts'
+import {
+  createTranslator,
+  MAIL_TEMPLATES_MESSAGES,
+  MAIL_TEMPLATES_MESSAGES_EN,
+} from '../src/messages.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { checkData, sampleProblem, urlValue, type Variables } from '../src/variables.ts'
 import { actor, mailApp, TENANT_A, WELCOME_DATA, welcome } from './helpers/app.ts'
@@ -209,5 +226,134 @@ describe('follow-up 6: a current team while tenancy reads as off is refused', ()
     await t.as(undefined, async (service) => {
       expect((await service.renderMail(welcome, 'en', WELCOME_DATA)).subject).toBe('Hello Grace')
     })
+  })
+})
+
+describe('follow-up 1: every user-facing text is a mail-templates.* catalog key', () => {
+  const BASE = '/api/_mail-templates'
+  const de = (entries: Record<string, string>) =>
+    createMessages({ package: [MAIL_TEMPLATES_MESSAGES_EN, defineMessages('de', entries)] })
+
+  it('has a title and a hint per code, a message per issue code, and only mail-templates.* keys', () => {
+    for (const key of Object.keys(MAIL_TEMPLATES_MESSAGES)) expect(key).toMatch(/^mail-templates\./)
+    for (const code of Object.keys(PROBLEMS) as (keyof typeof PROBLEMS)[]) {
+      expect(MAIL_TEMPLATES_MESSAGES[problemKey(code, 'title')]).toBe(PROBLEMS[code].title)
+      expect(MAIL_TEMPLATES_MESSAGES[problemKey(code, 'hint')]).toBe(PROBLEMS[code].hint)
+    }
+    // No catalog text holds a literal brace: the template syntax comes in as {open}/{close}.
+    for (const text of Object.values(MAIL_TEMPLATES_MESSAGES))
+      expect(text.replace(/\{[a-z]+\}/gi, '')).not.toMatch(/[{}]/)
+    expect(issue([], 'unclosed_tag', { line: 1, column: 2 }).message).toBe(
+      'A {{ at line 1, column 2 is never closed with }}.',
+    )
+  })
+
+  it('renders problems, details, hints and issues through the app’s catalogs', () => {
+    const t = createTranslator(() =>
+      de({
+        'mail-templates.problem.mail_templates_validation_failed.title': 'Ungültig',
+        'mail-templates.problem.mail_templates_validation_failed.hint': 'Bitte korrigieren.',
+        'mail-templates.issue.too_long': '{attribute}: höchstens {max} Zeichen.',
+        'mail-templates.attribute.subject': 'Betreff',
+        'mail-templates.query.whole': '{name}: ganze Zahl von {min} bis {max}.',
+      }),
+    )
+    const tde: typeof t = (key, params, locale) => t(key, params, locale ?? 'de')
+    const error = invalid([issue(['subject'], 'too_long', { max: 255 }, 'subject')])
+    // The thrown error keeps English for logs.
+    expect(error.issues[0]?.message).toBe('The subject may have at most 255 characters.')
+    const localized = localizeIssue(error.issues[0] as ValidationIssue, tde)
+    expect(localized.message).toBe('Betreff: höchstens 255 Zeichen.')
+    expect(localized.params).toEqual({ max: 255 })
+    const query = new MailTemplatesError('mail_templates_invalid_query', {
+      detail: { key: 'mail-templates.query.whole', params: { name: 'limit', min: 1, max: 100 } },
+    })
+    expect(query.message).toBe('limit must be a whole number from 1 to 100.')
+    expect(tde(query.detail?.key ?? '', query.detail?.params)).toBe(
+      'limit: ganze Zahl von 1 bis 100.',
+    )
+    // A key the app's catalog lacks falls back to the package's English text.
+    expect(tde('mail-templates.problem.mail_templates_not_found.title')).toBe('Not found')
+    // A resolver that throws, or none, falls back too.
+    const broken = createTranslator(() => {
+      throw new Error('no messages')
+    })
+    expect(broken('mail-templates.tab.all')).toBe('All versions')
+    expect(createTranslator(() => undefined)('mail-templates.test.prefix')).toBe('[Test]')
+  })
+
+  it('answers a problem from the catalog, without the English message of the error', async () => {
+    const t = createTranslator(() =>
+      de({ 'mail-templates.problem.mail_templates_unavailable.title': 'Nicht verfügbar' }),
+    )
+    const tde: typeof t = (key, params) => t(key, params, 'de')
+    const error = new MailTemplatesError('mail_templates_unavailable', {
+      message: 'internal English detail for the log',
+      hintKey: 'mail-templates.problem.tenancy_off.hint',
+    })
+    const body = (await problemFrom(error, tde).json()) as Record<string, unknown>
+    expect(body).toEqual({
+      type: 'about:blank',
+      title: 'Nicht verfügbar',
+      status: 503,
+      code: 'mail_templates_unavailable',
+      hint: MAIL_TEMPLATES_MESSAGES['mail-templates.problem.tenancy_off.hint'],
+    })
+    expect(JSON.stringify(body)).not.toContain('internal English')
+    expect(await problem('mail_templates_forbidden', tde).json()).toMatchObject({
+      title: 'Not allowed',
+    })
+  })
+
+  it('answers an invalid query with its detail from the catalog', async () => {
+    const t = await mailApp()
+    const response = await t.json('GET', `${BASE}/history?limit=0`, {
+      actor: actor('1', ['admin']),
+    })
+    expect(response.body).toMatchObject({
+      status: 400,
+      code: 'mail_templates_invalid_query',
+      detail: 'limit must be a whole number from 1 to 100.',
+    })
+  })
+
+  it('registers its codes with the framework’s error registry', async () => {
+    const t = await mailApp()
+    const registry = t.app.make(ErrorRegistryToken)
+    for (const [code, entry] of Object.entries(PROBLEMS))
+      expect(registry.get(code)).toMatchObject({
+        status: entry.status,
+        title: entry.title,
+        owner: '@strutvane/mail-templates',
+      })
+    // Registering twice (a second provider instance) is not an error.
+    expect(() => registerMailTemplatesErrors(registry)).not.toThrow()
+  })
+
+  it('puts the test prefix in the template’s locale, outside any formatter', async () => {
+    const t = await mailApp({
+      beforeBoot: (app) =>
+        app.addMessages(defineMessages('de', { 'mail-templates.test.prefix': '[Probe]' })),
+    })
+    const admin = actor('1', ['admin'])
+    // A subject holding message syntax stays as written: it is never formatted.
+    await t.json('POST', `${BASE}/account.welcome/de/versions`, {
+      actor: admin,
+      body: { subject: 'Hallo {name} {{ name }}', html: '<p>Hallo</p>', publish: true },
+    })
+    const german = await t.json('POST', `${BASE}/account.welcome/de/test`, {
+      actor: admin,
+      body: { to: 'ada@example.com' },
+    })
+    expect(german.body).toMatchObject({ data: { subject: '[Probe] Hallo {name} Ada' } })
+    const english = await t.json('POST', `${BASE}/account.welcome/en/test`, {
+      actor: admin,
+      body: { to: 'ada@example.com' },
+    })
+    expect(english.body).toMatchObject({ data: { subject: '[Test] Welcome, Ada' } })
+    expect(t.mail.sentOf(MailTemplateTestMail).map((sent) => sent.message.subject)).toEqual([
+      '[Probe] Hallo {name} Ada',
+      '[Test] Welcome, Ada',
+    ])
   })
 })

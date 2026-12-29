@@ -1,10 +1,18 @@
 /**
  * Response helpers: every answer is `no-store` with defensive headers, and problems follow
- * RFC 9457 with the package's stable codes and, for validation, every issue.
+ * RFC 9457 with the package's stable codes and, for validation, every issue. Every text in a
+ * problem comes from the `mail-templates.*` catalog through a {@link Translate}.
  *
  * @module
  */
-import { type MailTemplatesError, type MailTemplatesErrorCode, PROBLEMS } from '../errors.ts'
+import {
+  localizeIssue,
+  type MailTemplatesError,
+  type MailTemplatesErrorCode,
+  PROBLEMS,
+  problemKey,
+} from '../errors.ts'
+import { englishText, type Translate } from '../messages.ts'
 
 /** Headers on every answer. */
 export const BASE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -31,43 +39,45 @@ export function json(status: number, value: unknown): Response {
 }
 
 /**
- * An RFC 9457 problem for a code (fixed title and hint).
+ * An RFC 9457 problem for a code: title and hint from the catalog, in the request's locale.
  *
  * @example
- * problem('mail_templates_not_found')
+ * problem('mail_templates_not_found', t)
  */
-export function problem(code: MailTemplatesErrorCode): Response {
+export function problem(code: MailTemplatesErrorCode, t: Translate = englishText): Response {
   const known = PROBLEMS[code]
   return json(known.status, {
     type: 'about:blank',
-    title: known.title,
+    title: t(problemKey(code, 'title')),
     status: known.status,
     code,
-    hint: known.hint,
+    hint: t(problemKey(code, 'hint')),
   })
 }
 
 /**
- * The problem for a thrown {@link MailTemplatesError}: its own message, hint and issues
- * (`fieldErrors` too, keyed by field, for form libraries).
+ * The problem for a thrown {@link MailTemplatesError}: title, detail (when it has one), hint and
+ * issues from the catalog, in the request's locale (`fieldErrors` too, keyed by field, for form
+ * libraries). Its English `message` stays out of the answer: that is for logs.
  *
  * @example
- * problemFrom(new MailTemplatesError('mail_templates_conflict'))
+ * problemFrom(new MailTemplatesError('mail_templates_conflict'), t)
  */
-export function problemFrom(error: MailTemplatesError): Response {
+export function problemFrom(error: MailTemplatesError, t: Translate = englishText): Response {
+  const issues = error.issues.map((item) => localizeIssue(item, t))
   const fieldErrors: Record<string, string[]> = Object.create(null) as Record<string, string[]>
-  for (const item of error.issues) {
+  for (const item of issues) {
     const list = fieldErrors[item.field] ?? []
     list.push(item.message)
     fieldErrors[item.field] = list
   }
   return json(error.status, {
     type: 'about:blank',
-    title: PROBLEMS[error.code].title,
+    title: t(problemKey(error.code, 'title')),
     status: error.status,
     code: error.code,
-    detail: error.message,
-    hint: error.hint,
-    ...(error.issues.length === 0 ? {} : { issues: error.issues, fieldErrors }),
+    ...(error.detail === undefined ? {} : { detail: t(error.detail.key, error.detail.params) }),
+    hint: t(error.hintKey),
+    ...(issues.length === 0 ? {} : { issues, fieldErrors }),
   })
 }

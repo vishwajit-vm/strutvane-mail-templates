@@ -33,16 +33,13 @@ export interface HistoryParams {
 export function parseHistoryQuery(params: URLSearchParams): HistoryParams {
   const values = single(params, ['key', 'locale', 'published', 'cursor', 'limit'])
   const key = empty(values.get('key'))
-  if (key !== undefined && !isTemplateKey(key))
-    bad('key must be a template key such as account.welcome')
+  if (key !== undefined && !isTemplateKey(key)) bad('key')
   const locale = empty(values.get('locale'))
-  if (locale !== undefined && !isLocale(locale)) bad('locale must be a locale such as en or pt-BR')
+  if (locale !== undefined && !isLocale(locale)) bad('locale')
   const published = empty(values.get('published'))
-  if (published !== undefined && published !== 'true' && published !== 'false')
-    bad('published must be true or false')
+  if (published !== undefined && published !== 'true' && published !== 'false') bad('published')
   const cursor = values.get('cursor')
-  if (cursor !== undefined && !ROW_ID.test(cursor))
-    bad('cursor must be the nextCursor of a previous page')
+  if (cursor !== undefined && !ROW_ID.test(cursor)) bad('cursor')
   return {
     key,
     locale,
@@ -65,8 +62,7 @@ export function parseVersionsQuery(params: URLSearchParams): {
 } {
   const values = single(params, ['cursor', 'limit'])
   const cursor = values.get('cursor')
-  if (cursor !== undefined && !VERSION_NUMBER.test(cursor))
-    bad('cursor must be the nextCursor of a previous page')
+  if (cursor !== undefined && !VERSION_NUMBER.test(cursor)) bad('cursor')
   return {
     cursor: cursor === undefined ? undefined : Number(cursor),
     limit: whole(values.get('limit'), 'limit', 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE),
@@ -93,12 +89,9 @@ function single(params: URLSearchParams, allowed: readonly string[]): Map<string
   const values = new Map<string, string>()
   for (const [name, value] of params) {
     if (!allowed.includes(name))
-      bad(
-        allowed.length === 0
-          ? 'this route takes no query parameters'
-          : `unknown parameter (allowed: ${allowed.join(', ')})`,
-      )
-    if (values.has(name)) bad(`${name} may be given once`)
+      if (allowed.length === 0) bad('none')
+      else bad('unknown', { allowed: allowed.join(', ') })
+    if (values.has(name)) bad('once', { name })
     values.set(name, value)
   }
   return values
@@ -112,12 +105,15 @@ function whole(
   fallback: number,
 ): number {
   if (value === undefined) return fallback
-  if (!/^[0-9]{1,7}$/.test(value)) bad(`${name} must be a whole number from ${min} to ${max}`)
+  if (!/^[0-9]{1,7}$/.test(value)) bad('whole', { name, min, max })
   const n = Number(value)
-  if (n < min || n > max) bad(`${name} must be a whole number from ${min} to ${max}`)
+  if (n < min || n > max) bad('whole', { name, min, max })
   return n
 }
 
-function bad(message: string): never {
-  throw new MailTemplatesError('mail_templates_invalid_query', { message })
+/** A 400 whose detail is `mail-templates.query.<reason>` (names here are our own parameters). */
+function bad(reason: string, params: Readonly<Record<string, string | number>> = {}): never {
+  throw new MailTemplatesError('mail_templates_invalid_query', {
+    detail: { key: `mail-templates.query.${reason}`, params },
+  })
 }

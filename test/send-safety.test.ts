@@ -118,7 +118,7 @@ describe('the work of one send is bounded by its output too', () => {
     expect(text.ok ? [] : text.issues.map((item) => `${item.field}:${item.code}`)).toEqual([
       'text:too_large_with_lists',
     ])
-    if (!text.ok) expect(text.issues[0]?.message).toContain('10000 bytes')
+    if (!text.ok) expect(text.issues[0]?.message).toContain('10,000 bytes')
   })
 
   it('renders and sanitises the largest accepted markup with a full list quickly', () => {

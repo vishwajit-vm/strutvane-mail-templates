@@ -439,9 +439,16 @@ describe('code rules', () => {
     for (const file of files(join(import.meta.dirname, '..', 'src'))) {
       const source = readFileSync(file, 'utf8')
       // Templates go through the package's own linear parser; the framework's message catalog
-      // is used only to declare this package's fixed messages, in one file.
+      // is used only for this package's own catalog keys, in one file.
+      if (file.endsWith('messages.ts')) continue
       expect(source, file).not.toMatch(/\bformatMessage\b|\bMessageFormatter\b|\bformat\s*\(/)
-      if (!file.endsWith('messages.ts')) expect(source, file).not.toMatch(/\bdefineMessages\b/)
+      expect(source, file).not.toMatch(/\bdefineMessages\b/)
     }
+    // In messages.ts the formatter only ever sees a catalog template (ours or the app's), and the
+    // rendered subject of a test mail is joined after formatting, never formatted.
+    const messages = readFileSync(join(import.meta.dirname, '..', 'src', 'messages.ts'), 'utf8')
+    expect(messages.match(/\bformatMessage\(/g)).toHaveLength(1)
+    expect(messages).toContain('formatMessage(template, params')
+    expect(messages).toContain('`${prefix} ${subject}`')
   })
 })

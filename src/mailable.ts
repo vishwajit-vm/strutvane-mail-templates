@@ -27,6 +27,7 @@ import {
 import { currentTenant } from '@strutvane/framework/database'
 import type { RenderedMail } from './compose.ts'
 import type { MailTemplateDefinition } from './definition.ts'
+import { englishText, testSubject } from './messages.ts'
 import { MailTemplateService } from './service.ts'
 import { resolveSettings } from './settings.ts'
 import { MailTemplateServiceToken } from './tokens.ts'
@@ -115,9 +116,10 @@ export class TemplatedMailable<
 }
 
 /**
- * A test mail from the editor: an already rendered template (sample data), with `[Test]` before
- * its subject so nobody mistakes it for a real one. Exported so an app's mail tests can
- * `assertSent(MailTemplateTestMail)`.
+ * A test mail from the editor: an already rendered template (sample data), with a test prefix
+ * before its subject so nobody mistakes it for a real one (`mail-templates.test.prefix`,
+ * `[Test]` in English; the API renders it in the template's locale and passes it in). Exported
+ * so an app's mail tests can `assertSent(MailTemplateTestMail)`.
  *
  * @example
  * await mailer.to('ada@example.com').send(new MailTemplateTestMail('account.welcome', rendered))
@@ -125,15 +127,22 @@ export class TemplatedMailable<
 export class MailTemplateTestMail extends Mailable {
   readonly key: string
   readonly mail: RenderedMail
+  /** The subject sent: the rendered subject with the test prefix. */
+  readonly subject: string
 
-  constructor(key: string, mail: RenderedMail) {
+  constructor(
+    key: string,
+    mail: RenderedMail,
+    subject: string = testSubject(englishText, mail.subject),
+  ) {
     super()
     this.key = key
     this.mail = mail
+    this.subject = subject
   }
 
   override envelope(): MailEnvelope {
-    return { subject: `[Test] ${this.mail.subject}` }
+    return { subject: this.subject }
   }
 
   override content(): MailContent {

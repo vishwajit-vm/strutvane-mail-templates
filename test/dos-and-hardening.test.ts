@@ -165,7 +165,7 @@ describe('nested lists (exponential rendering)', () => {
       { ...LIMITS, maxListItems: 5_000 },
     )
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.issues[0]?.message).toContain('5000 items')
+    if (!result.ok) expect(result.issues[0]?.message).toContain('5,000 items')
     const subject = compileParts(
       VARS,
       { subject: `{{#items}}${'{{ title }}'.repeat(400)}{{/items}}`, html: '<p>x</p>' },
