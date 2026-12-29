@@ -17,7 +17,12 @@ import {
   POLICY_PATH,
   POLICY_SOURCE,
 } from '../src/install/stubs.ts'
-import installerDefault, { installer, tenancyEnabledIn, withoutComments } from '../src/installer.ts'
+import installerDefault, {
+  installer,
+  tenancyEnabledIn,
+  tenantColumnIn,
+  withoutComments,
+} from '../src/installer.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { tempDir } from './helpers/app.ts'
 
@@ -126,6 +131,24 @@ describe('installer', () => {
     const none = skeleton()
     await runInstaller(installer, { projectRoot: none })
     expect(read(none, MIGRATION_PATH)).not.toContain('t.tenant(')
+  })
+
+  it('installs into a teams app whose config/tenancy.ts is the JSON create-strutvane writes (A-16)', async () => {
+    const root = skeleton()
+    writeFileSync(
+      join(root, 'config', 'tenancy.ts'),
+      '// "resolver": how a request picks its team.\nexport default {\n  "enabled": true,\n  "column": "team_id",\n  "resolver": "switcher"\n}\n',
+    )
+    const result = await runInstaller(installer, { projectRoot: root })
+    expect(result.committed).toBe(true)
+    expect(read(root, MIGRATION_PATH)).toContain("t.tenant('team_id')")
+    const off = skeleton()
+    writeFileSync(
+      join(off, 'config', 'tenancy.ts'),
+      'export default {\n  "enabled": false,\n  "column": "tenant_id"\n}\n',
+    )
+    await runInstaller(installer, { projectRoot: off })
+    expect(read(off, MIGRATION_PATH)).not.toContain('t.tenant(')
   })
 
   it('uses the app’s tenant column and refuses an unsafe one', async () => {
@@ -279,9 +302,12 @@ describe('installer', () => {
     // No enabled at all: it may come from a shared object, so the installer can't tell.
     expect(tenancyEnabledIn("export default { column: 'team_id' }")).toBe('computed')
     expect(tenancyEnabledIn('export default defineTenancy(shared)')).toBe('computed')
-    // Quoted, computed and spread keys.
-    expect(tenancyEnabledIn("export default { 'enabled': true }")).toBe('computed')
+    // Computed, template-literal and spread keys; two spellings of the same key.
     expect(tenancyEnabledIn('export default { "enabled": false, enabled: false }')).toBe('computed')
+    expect(tenancyEnabledIn('export default { \'enabled\': true, "enabled": true }')).toBe(
+      'computed',
+    )
+    expect(tenancyEnabledIn('export default { `enabled`: true }')).toBe('computed')
     expect(tenancyEnabledIn('export default { ["enabled"]: true }')).toBe('computed')
     expect(tenancyEnabledIn('export default { [enabled]: true }')).toBe('computed')
     expect(tenancyEnabledIn('export default { enabled: false, ...shared }')).toBe('computed')
@@ -291,6 +317,63 @@ describe('installer', () => {
     expect(tenancyEnabledIn('({ enabled: true, other: { enabled: false } })')).toBe('computed')
     // Another key that merely ends in "enabled" is not it.
     expect(tenancyEnabledIn('({ rlsEnabled: x, enabled: true })')).toBe(true)
+  })
+
+  it('reads quoted keys as plainly as bare ones: the JSON create-strutvane writes (A-16)', () => {
+    // create-strutvane 0.5.7's tenancyConfig() output for a teams app, byte for byte.
+    const written = `// Teams: each customer company sees only its own data. Isolation: the ORM tenant scope, plus PostgreSQL row-level security as a second lock.
+// \`node strut migrate\` and \`db:seed\` read this file directly, so keep it plain data.
+// "resolver": how a request picks its team (the in-app team switcher, or the subdomain).
+export default {
+  "enabled": true,
+  "column": "tenant_id",
+  "resolver": "switcher"
+}
+`
+    expect(tenancyEnabledIn(withoutComments(written))).toBe(true)
+    expect(tenantColumnIn(withoutComments(written))).toBe('tenant_id')
+    // Double, single and no quotes; both values.
+    for (const key of ['"enabled"', "'enabled'", 'enabled']) {
+      expect(tenancyEnabledIn(`export default { ${key}: true }`)).toBe(true)
+      expect(tenancyEnabledIn(`export default { ${key}: false }`)).toBe(false)
+    }
+    // Whitespace: none, tabs, a line break before the value, CRLF line ends, last property.
+    expect(tenancyEnabledIn('export default {"enabled":true,"column":"t"}')).toBe(true)
+    expect(tenancyEnabledIn('export default {\t"enabled"\t:\ttrue\t}')).toBe(true)
+    expect(tenancyEnabledIn('export default {\n  "enabled":\n    false\n}')).toBe(false)
+    expect(
+      tenancyEnabledIn('export default {\r\n  "column": "t",\r\n  "enabled": true\r\n}\r\n'),
+    ).toBe(true)
+    // Comments that mention the key are not code, quoted or not.
+    expect(
+      tenancyEnabledIn(
+        withoutComments(
+          '// "enabled": true\n/* \'enabled\': true */\nexport default { "enabled": false }',
+        ),
+      ),
+    ).toBe(false)
+    // Mismatched quotes, a longer name and the word inside another string are not the key.
+    expect(tenancyEnabledIn('export default { "enabled\': true }')).toBe('computed')
+    expect(tenancyEnabledIn('export default { "rlsEnabled": true, "isenabled": true }')).toBe(
+      'computed',
+    )
+    expect(tenancyEnabledIn('export default { "note": "enabled: true", "enabled": false }')).toBe(
+      false,
+    )
+    // A computed value stays computed with a quoted key.
+    expect(tenancyEnabledIn('export default { "enabled": env.boolean("T") }')).toBe('computed')
+  })
+
+  it('reads the tenant column with a bare or quoted key, else none', () => {
+    expect(tenantColumnIn('export default { "column": "team_id" }')).toBe('team_id')
+    expect(tenantColumnIn("export default { 'column': 'team_id' }")).toBe('team_id')
+    expect(tenantColumnIn("export default { column: 'team_id' }")).toBe('team_id')
+    expect(tenantColumnIn('export default {\n\t"column" :\n "org_id"\n}')).toBe('org_id')
+    expect(tenantColumnIn('export default { "column": "team_id\' }')).toBeUndefined()
+    expect(
+      tenantColumnIn('export default { "tenantColumn": "x", "column": env("C") }'),
+    ).toBeUndefined()
+    expect(tenantColumnIn('export default { "column": "Team-Id" }')).toBeUndefined()
   })
 
   it('removes comments but not a // inside a string', () => {

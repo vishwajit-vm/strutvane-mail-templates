@@ -34,7 +34,7 @@ node strut install:mail-templates   # config/mail-templates.ts, app/policies/mai
 node strut migrate
 ```
 
-The installer reads tenancy from `config/tenancy.ts` and adds no `.env` keys. It only decides on its own when the file holds one plain `enabled: true` or `enabled: false` (or there is no tenancy config at all: off); if `enabled` is computed (`env(...)`, a variable, a spread, a shared object) or the config is another file type, it stops and asks for `--tenancy` or `--no-tenancy`. It also stops, before writing anything, if the app already declares a `mail_templates` or `mail_template_versions` table (in a migration or a model). Installing twice changes nothing; uninstalling removes the provider and the config entry and keeps your files and data.
+The installer reads tenancy from `config/tenancy.ts` and adds no `.env` keys. It only decides on its own when the file holds one plain `enabled: true` or `enabled: false`, with the key bare or quoted (so the JSON-style file `npm create strutvane` writes, `"enabled": true`, is read), or there is no tenancy config at all (off); if `enabled` is computed (`env(...)`, a variable, a spread, a shared object) or the config is another file type, it stops and asks for `--tenancy` or `--no-tenancy`. It also stops, before writing anything, if the app already declares a `mail_templates` or `mail_template_versions` table (in a migration or a model). Installing twice changes nothing; uninstalling removes the provider and the config entry and keeps your files and data.
 
 At runtime, a request that arrives with a current team while tenancy reads as off is refused (503 `mail_templates_unavailable`, logged once per process): the tables would hold no tenant column to keep teams apart.
 
