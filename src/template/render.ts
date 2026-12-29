@@ -68,6 +68,8 @@ export interface RenderOptions {
    * URL's structure (`?bcc=` in a `mailto:`, a `?` or `#` in a path).
    */
   readonly encode?: ReadonlySet<number>
+  /** Keep `http:` links and images in `html` values (the app's `allowHttp`; default `false`). */
+  readonly allowHttp?: boolean
 }
 
 /**
@@ -226,6 +228,7 @@ export function renderNodes(
             node.name,
             options.mode,
             options.encode?.has(node.offset) === true,
+            options.allowHttp === true,
           ),
           false,
         )
@@ -267,6 +270,7 @@ function valueText(
   name: string,
   mode: PartMode,
   urlComponent: boolean,
+  allowHttp: boolean,
 ): string {
   switch (value.kind) {
     case 'text':
@@ -280,7 +284,7 @@ function valueText(
     }
     case 'html':
       if (mode !== 'html' || urlComponent) throw new RenderError('invalid_value', name)
-      return sanitizeHtml(stripInvisible(value.value)).html
+      return sanitizeHtml(stripInvisible(value.value), { allowHttp }).html
     default:
       throw new RenderError('invalid_value', name)
   }

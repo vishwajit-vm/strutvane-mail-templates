@@ -32,7 +32,10 @@ export interface BooleanVariable {
   readonly sample: boolean
 }
 
-/** An absolute `https:`, `http:` or `mailto:` URL: the only kind that may start an `href`/`src`. */
+/**
+ * An absolute `https:` or `mailto:` URL (`http:` too with the app's `allowHttp`): the only kind
+ * that may start an `href`/`src`.
+ */
 export interface UrlVariable {
   readonly kind: 'url'
   readonly description?: string
@@ -128,8 +131,9 @@ export interface ValueProblem {
   readonly expected: string
 }
 
-/** URL schemes a `url` value may have. */
-export const URL_SCHEMES: ReadonlySet<string> = new Set(['https:', 'http:', 'mailto:'])
+/** URL schemes a `url` value may have (`http:` too only with the app's `allowHttp`). */
+export const URL_SCHEMES: ReadonlySet<string> = new Set(['https:', 'mailto:'])
+export const URL_SCHEMES_WITH_HTTP: ReadonlySet<string> = new Set([...URL_SCHEMES, 'http:'])
 
 /** The longest URL value. */
 export const MAX_URL_LENGTH = 2048
@@ -150,6 +154,7 @@ export function checkData(
   variables: Variables,
   data: unknown,
   maxListItems: number,
+  allowHttp = false,
 ):
   | { readonly ok: true; readonly data: CheckedData }
   | { readonly ok: false; readonly problem: ValueProblem } {
@@ -163,7 +168,7 @@ export function checkData(
       for (const item of raw as readonly unknown[]) {
         const fields = new Map<string, ScalarValue>()
         for (const [field, fieldSpec] of Object.entries(spec.fields)) {
-          const value = scalar(fieldSpec.kind, ownValue(item, field))
+          const value = scalar(fieldSpec.kind, ownValue(item, field), allowHttp)
           if (value === undefined) return refuse(`${name}.${field}`, fieldSpec.kind)
           fields.set(field, value)
         }
@@ -172,7 +177,7 @@ export function checkData(
       out.set(name, { kind: 'list', items })
       continue
     }
-    const value = scalar(spec.kind, raw)
+    const value = scalar(spec.kind, raw, allowHttp)
     if (value === undefined) return refuse(name, spec.kind)
     out.set(name, value)
   }
@@ -211,8 +216,9 @@ function samples(variables: Variables, structural: boolean): CheckedData {
       raw[name] = structural || spec.sample === undefined ? [fieldSamples] : spec.sample
     } else raw[name] = spec.kind === 'html' ? trustedHtml(spec.sample) : spec.sample
   }
-  const checked = checkData(variables, raw, Number.MAX_SAFE_INTEGER)
-  // Samples are checked when the definition is made (definition.ts), so this can't fail.
+  // Samples are checked when the definition is made (definition.ts) and again against the app's
+  // `allowHttp` when it is registered (service.ts), so this can't fail.
+  const checked = checkData(variables, raw, Number.MAX_SAFE_INTEGER, true)
   return checked.ok ? checked.data : new Map()
 }
 
@@ -222,13 +228,21 @@ function samples(variables: Variables, structural: boolean): CheckedData {
  * @example
  * isValueOfKind('url', 'https://example.com') // true
  */
-export function isValueOfKind(kind: VariableSpec['kind'], value: unknown): boolean {
+export function isValueOfKind(
+  kind: VariableSpec['kind'],
+  value: unknown,
+  allowHttp = false,
+): boolean {
   if (kind === 'list') return false
   if (kind === 'html') return typeof value === 'string'
-  return scalar(kind, value) !== undefined
+  return scalar(kind, value, allowHttp) !== undefined
 }
 
-function scalar(kind: VariableSpec['kind'], raw: unknown): ScalarValue | undefined {
+function scalar(
+  kind: VariableSpec['kind'],
+  raw: unknown,
+  allowHttp: boolean,
+): ScalarValue | undefined {
   switch (kind) {
     case 'text':
       // A lone surrogate becomes U+FFFD: it has no meaning in a mail, and URL encoding refuses it.
@@ -241,7 +255,7 @@ function scalar(kind: VariableSpec['kind'], raw: unknown): ScalarValue | undefin
     case 'boolean':
       return typeof raw === 'boolean' ? { kind, value: raw } : undefined
     case 'url': {
-      const href = urlValue(raw)
+      const href = urlValue(raw, allowHttp)
       return href === undefined ? undefined : { kind, value: href }
     }
     case 'html':
@@ -257,8 +271,9 @@ function scalar(kind: VariableSpec['kind'], raw: unknown): ScalarValue | undefin
  *
  * @example
  * urlValue('https://example.com/a b') // 'https://example.com/a%20b'
+ * urlValue('http://example.com/') // undefined (unless allowHttp)
  */
-export function urlValue(raw: unknown): string | undefined {
+export function urlValue(raw: unknown, allowHttp = false): string | undefined {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_URL_LENGTH) return undefined
   let url: URL
   try {
@@ -266,9 +281,32 @@ export function urlValue(raw: unknown): string | undefined {
   } catch {
     return undefined
   }
-  if (!URL_SCHEMES.has(url.protocol)) return undefined
+  if (!(allowHttp ? URL_SCHEMES_WITH_HTTP : URL_SCHEMES).has(url.protocol)) return undefined
   if (url.protocol !== 'mailto:' && url.hostname === '') return undefined
   return url.href
+}
+
+/**
+ * The first sample of a `url` kind that this app refuses (an `http:` sample without `allowHttp`),
+ * or `undefined`: registering a definition checks its samples again with the app's settings, so a
+ * preview or test mail never carries a link the app's own templates may not have.
+ *
+ * @example
+ * sampleProblem({ start: { kind: 'url', sample: 'http://x.test/' } }, false) // { variable: 'start', expected: 'url' }
+ */
+export function sampleProblem(variables: Variables, allowHttp: boolean): ValueProblem | undefined {
+  for (const [name, spec] of Object.entries(variables)) {
+    if (spec.kind === 'url' && urlValue(spec.sample, allowHttp) === undefined)
+      return { variable: name, expected: 'url' }
+    if (spec.kind !== 'list') continue
+    for (const [field, fieldSpec] of Object.entries(spec.fields)) {
+      if (fieldSpec.kind !== 'url') continue
+      const values = [fieldSpec.sample, ...(spec.sample ?? []).map((item) => ownValue(item, field))]
+      if (values.some((value) => urlValue(value, allowHttp) === undefined))
+        return { variable: `${name}.${field}`, expected: 'url' }
+    }
+  }
+  return undefined
 }
 
 function ownValue(record: unknown, name: string): unknown {

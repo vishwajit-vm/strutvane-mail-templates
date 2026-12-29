@@ -15,6 +15,7 @@
  * - **The tables missing from the schema** (the migration not run): one warning at boot naming
  *   the command; requests answer `503 mail_templates_unavailable`; mails send the code default.
  * - **A framework without the screen registry:** a debug line; the API works without screens.
+ * - **`allowHttp: true` outside `APP_ENV=local`:** one warning at boot (RFC-0036 Q6).
  *
  * @module
  */
@@ -121,6 +122,10 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
         })
       }
     }
+    if (settings.allowHttp && app.environment !== 'local')
+      logger.warn('mail-templates: allowHttp is on outside local', {
+        hint: 'Teams can put plain http: links and images in mails, which can be rewritten on the way. Set allowHttp: false in config/mail-templates.ts unless every link must stay http:.',
+      })
     const container = app.container
     if (!settings.routes) return
     if (!container.has(ScreenRegistryToken)) {

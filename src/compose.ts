@@ -60,6 +60,11 @@ export interface PartLimits {
   readonly maxRenderedBytes: number
   /** The most items of one list at send time (default 200): the save-time work estimate uses it. */
   readonly maxListItems?: number
+  /**
+   * Accept `http:` links and images and `http:` values in `url` variables (the app's `allowHttp`;
+   * default `false`: `https:` only).
+   */
+  readonly allowHttp?: boolean
 }
 
 /** The longest subject source and rendered subject, in code points. */
@@ -113,7 +118,7 @@ export function compileParts(
   const encode = new Set<number>()
   const trees = {
     subject: parsePart(subject, 'subject', variables, issues),
-    html: parsePart(html, 'html', variables, issues, encode),
+    html: parsePart(html, 'html', variables, issues, encode, limits.allowHttp === true),
     text: text === undefined ? undefined : parsePart(text, 'text', variables, issues),
   }
   if (issues.length > 0 || trees.subject === undefined || trees.html === undefined)
@@ -149,8 +154,9 @@ export function compileParts(
       mode: 'html',
       maxBytes: limits.maxRenderedBytes,
       allBranches: true,
+      allowHttp: limits.allowHttp === true,
     })
-    for (const item of sanitizeHtml(all).removed)
+    for (const item of sanitizeHtml(all, { allowHttp: limits.allowHttp === true }).removed)
       issues.push(issue(['html'], 'unsafe_html', { item }, 'html'))
   } catch (error) {
     issues.push(renderIssue(error, 'html', limits))
@@ -226,7 +232,13 @@ export function renderCompiled(
   limits: PartLimits,
 ): RenderedMail {
   const budget = renderBudget()
-  const options = (mode: PartMode) => ({ mode, maxBytes: limits.maxRenderedBytes, budget })
+  const allowHttp = limits.allowHttp === true
+  const options = (mode: PartMode) => ({
+    mode,
+    maxBytes: limits.maxRenderedBytes,
+    budget,
+    allowHttp,
+  })
   const rendered = renderNodes(template.subject, data, options('subject'))
   if (SUBJECT_VALUE_FORBIDDEN.test(rendered)) throw new SubjectError('header')
   // Invisible characters from values are removed by the renderer (see render.ts).
@@ -236,7 +248,7 @@ export function renderCompiled(
     ...options('html'),
     ...(template.encode === undefined ? {} : { encode: template.encode }),
   })
-  const html = sanitizeHtml(renderedHtml).html
+  const html = sanitizeHtml(renderedHtml, { allowHttp }).html
   const text =
     template.text === undefined ? undefined : renderNodes(template.text, data, options('text'))
   return { subject, html, text }
@@ -286,6 +298,7 @@ function parsePart(
   variables: Variables,
   issues: ValidationIssue[],
   encode?: Set<number>,
+  allowHttp = false,
 ): readonly TemplateNode[] | undefined {
   const parsed = parseTemplate(source)
   if (!parsed.ok) {
@@ -293,7 +306,8 @@ function parsePart(
     return undefined
   }
   const problems = checkTemplate(parsed.nodes, source, variables, mode)
-  if (mode === 'html') problems.push(...checkPlaceholders(source, parsed.nodes, variables, encode))
+  if (mode === 'html')
+    problems.push(...checkPlaceholders(source, parsed.nodes, variables, encode, allowHttp))
   for (const problem of problems) issues.push(templateIssue(mode, problem))
   return problems.length === 0 ? parsed.nodes : undefined
 }

@@ -119,8 +119,11 @@ function classNames(value: string): string | undefined {
   return names.map((name) => (name.startsWith(CLASS_PREFIX) ? name : CLASS_PREFIX + name)).join(' ')
 }
 
-/** Attribute rules: a value check returning the value to write, or `undefined` to remove it. */
-type AttributeRule = (value: string) => string | undefined
+/**
+ * Attribute rules: a value check returning the value to write, or `undefined` to remove it.
+ * `allowHttp` is the app's `allowHttp` setting (only URL rules read it).
+ */
+type AttributeRule = (value: string, allowHttp: boolean) => string | undefined
 
 const DIMENSION = /^[0-9]{1,4}%?$/
 const WHOLE = /^[0-9]{1,4}$/
@@ -147,18 +150,36 @@ const GLOBAL_ATTRIBUTES: Readonly<Record<string, AttributeRule>> = Object.freeze
 const ELEMENT_ATTRIBUTES: Readonly<Record<string, Readonly<Record<string, AttributeRule>>>> =
   Object.freeze({
     a: {
-      href: (value) => safeUrl(value, LINK_SCHEMES, true),
+      href: (value, allowHttp) =>
+        safeUrl(value, allowHttp ? LINK_SCHEMES_WITH_HTTP : LINK_SCHEMES, true),
       target: (value) => (value.toLowerCase() === '_blank' ? '_blank' : undefined),
     },
     img: {
-      src: (value) => safeUrl(value, IMAGE_SCHEMES, false),
+      src: (value, allowHttp) =>
+        safeUrl(value, allowHttp ? IMAGE_SCHEMES_WITH_HTTP : IMAGE_SCHEMES, false),
       alt: (value) => (value.length <= 500 ? value : undefined),
     },
   })
 
-/** URL schemes of links and images. */
-export const LINK_SCHEMES: ReadonlySet<string> = new Set(['https', 'http', 'mailto'])
-export const IMAGE_SCHEMES: ReadonlySet<string> = new Set(['https', 'http', 'cid'])
+/**
+ * URL schemes of links and images. `http:` only with the app's `allowHttp` (RFC-0036 Q6): a link
+ * in plain HTTP can be rewritten on the way, and mail clients flag it.
+ */
+export const LINK_SCHEMES: ReadonlySet<string> = new Set(['https', 'mailto'])
+export const IMAGE_SCHEMES: ReadonlySet<string> = new Set(['https', 'cid'])
+export const LINK_SCHEMES_WITH_HTTP: ReadonlySet<string> = new Set([...LINK_SCHEMES, 'http'])
+export const IMAGE_SCHEMES_WITH_HTTP: ReadonlySet<string> = new Set([...IMAGE_SCHEMES, 'http'])
+
+/**
+ * How to sanitise.
+ *
+ * @example
+ * sanitizeHtml(html, { allowHttp: settings.allowHttp })
+ */
+export interface SanitizeOptions {
+  /** Keep `http:` links and images (default `false`: removed and reported). */
+  readonly allowHttp?: boolean
+}
 
 /** The longest URL kept. */
 const MAX_URL = 2048
@@ -188,7 +209,8 @@ export interface SanitizeResult {
  * sanitizeHtml('<p onclick="x()">Hi<script>alert(1)</script></p>')
  * // { html: '<p>Hi</p>', removed: ['p@onclick', 'script'] }
  */
-export function sanitizeHtml(input: string): SanitizeResult {
+export function sanitizeHtml(input: string, options: SanitizeOptions = {}): SanitizeResult {
+  const allowHttp = options.allowHttp === true
   const out: string[] = []
   const removed = new Set<string>()
   const remove = (item: string): void => {
@@ -222,7 +244,7 @@ export function sanitizeHtml(input: string): SanitizeResult {
       case 'rawtext':
         break
       case 'start':
-        handleStart(token, out, stack, remove, (name) => {
+        handleStart(token, out, stack, remove, allowHttp, (name) => {
           dropping = { name, depth: 1 }
         })
         break
@@ -249,6 +271,7 @@ function handleStart(
   out: string[],
   stack: OpenStack,
   remove: (item: string) => void,
+  allowHttp: boolean,
   drop: (name: string) => void,
 ): void {
   const name = token.name
@@ -266,7 +289,7 @@ function handleStart(
   let tag = `<${name}`
   let blank = false
   for (const attribute of token.attrs) {
-    const kept = keepAttribute(name, attribute)
+    const kept = keepAttribute(name, attribute, allowHttp)
     if (kept === undefined) {
       remove(`${itemName(name)}@${itemName(attribute.name)}`)
       continue
@@ -299,7 +322,11 @@ function handleEnd(name: string, out: string[], stack: OpenStack): void {
 }
 
 /** The value to write for an attribute, or `undefined` to remove it. */
-function keepAttribute(element: string, attribute: RawAttribute): string | undefined {
+function keepAttribute(
+  element: string,
+  attribute: RawAttribute,
+  allowHttp: boolean,
+): string | undefined {
   const value = decodeAttribute(attribute.value)
   if (value === undefined || hasInvisible(value)) return undefined
   if (attribute.name === 'style') {
@@ -313,7 +340,7 @@ function keepAttribute(element: string, attribute: RawAttribute): string | undef
       : Object.hasOwn(GLOBAL_ATTRIBUTES, attribute.name)
         ? GLOBAL_ATTRIBUTES[attribute.name]
         : undefined
-  return rule === undefined ? undefined : rule(value.replaceAll('\u0000', ''))
+  return rule === undefined ? undefined : rule(value.replaceAll('\u0000', ''), allowHttp)
 }
 
 /**

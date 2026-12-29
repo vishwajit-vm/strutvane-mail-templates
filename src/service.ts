@@ -46,7 +46,13 @@ import { type MutableRow, type RowModel, rowModel, TEMPLATES_TABLE, VERSIONS_TAB
 import { MailTemplateRegistry } from './registry.ts'
 import { editableLocale, type MailTemplatesSettings } from './settings.ts'
 import { RenderError } from './template/render.ts'
-import { type CheckedData, checkData, sampleData, type Variables } from './variables.ts'
+import {
+  type CheckedData,
+  checkData,
+  sampleData,
+  sampleProblem,
+  type Variables,
+} from './variables.ts'
 
 /** Page sizes of the version and history lists. */
 export const DEFAULT_PAGE_SIZE = 25
@@ -249,7 +255,13 @@ export class MailTemplateService {
    */
   register<TVariables extends Variables>(definition: MailTemplateDefinition<TVariables>): void {
     // A definition is checked with the largest limits when it is made; here again with this
-    // app's settings (list length, rendered size), so a default that can't be sent fails at boot.
+    // app's settings (list length, rendered size, `allowHttp`), so a default that can't be sent
+    // fails at boot.
+    const sample = sampleProblem(definition.variables, this.settings.allowHttp)
+    if (sample !== undefined)
+      throw new MailTemplatesError('mail_templates_invalid_definition', {
+        message: `Mail template ${definition.key}: the sample of ${sample.variable} must be an https: or mailto: URL (http: only with allowHttp: true in config/mail-templates.ts).`,
+      })
     for (const [locale, template] of definition.defaults) {
       const result = compileParts(definition.variables, template.parts, this.settings)
       if (!result.ok) {
@@ -613,7 +625,12 @@ export class MailTemplateService {
     resolved: ResolvedTemplate,
     data: unknown,
   ): RenderedMail {
-    const checked = checkData(definition.variables, data, this.settings.maxListItems)
+    const checked = checkData(
+      definition.variables,
+      data,
+      this.settings.maxListItems,
+      this.settings.allowHttp,
+    )
     if (!checked.ok)
       throw new MailTemplatesError('mail_templates_render_failed', {
         message: `Mail template ${definition.key}: ${checked.problem.variable} must be a ${checked.problem.expected}.`,

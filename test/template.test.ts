@@ -323,7 +323,7 @@ describe('checkData', () => {
 describe('urlValue', () => {
   it.each([
     ['https://example.com/a b', 'https://example.com/a%20b'],
-    ['HTTP://EXAMPLE.com', 'http://example.com/'],
+    ['HTTPS://EXAMPLE.com', 'https://example.com/'],
     ['mailto:ada@example.com', 'mailto:ada@example.com'],
   ])('canonicalises %s', (raw, expected) => {
     expect(urlValue(raw)).toBe(expected)

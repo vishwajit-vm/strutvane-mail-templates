@@ -4,7 +4,7 @@
  * `style`; an `html` variable never inside an attribute (`html_in_attribute`: its markup would
  * be escaped into the attribute at best); and an `href`/`src` with a placeholder must start with
  * a `url` variable or a literal that fixes where it points: `https://host/` (scheme, host and a
- * `/`, `?` or `#`), `mailto:`, `cid:` or `#`. A bare `https:` is not enough: the value after it
+ * `/`, `?` or `#`; `http://host/` only with the app's `allowHttp`), `mailto:`, `cid:` or `#`. A bare `https:` is not enough: the value after it
  * (`//evil.example/`) would choose the host.
  *
  * **Values inside a link are URL components.** Every variable in an `href`/`src`, except a `url`
@@ -37,10 +37,12 @@ const MARKER = /([\uE000\uE002])([0-9]+)\uE001/g
 const URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src'])
 
 /**
- * Literal starts that fix where a URL attribute points, before its first placeholder: an http(s)
- * URL up to the end of its host, or a scheme whose target the template can't move elsewhere.
+ * Literal starts that fix where a URL attribute points, before its first placeholder: an https
+ * URL (or, with the app's `allowHttp`, an http one) up to the end of its host, or a scheme whose
+ * target the template can't move elsewhere.
  */
-const URL_START = /^(?:https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?[/?#]|mailto:|cid:|#)/i
+const URL_START = /^(?:https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?[/?#]|mailto:|cid:|#)/i
+const URL_START_WITH_HTTP = /^(?:https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?[/?#]|mailto:|cid:|#)/i
 
 interface Marked {
   readonly offset: number
@@ -57,14 +59,16 @@ type Scope = ReadonlyMap<string, VariableSpec | FieldVariable>
  *
  * @example
  * const encode = new Set<number>()
- * checkPlaceholders(source, nodes, variables, encode) // [] or problems with positions
+ * checkPlaceholders(source, nodes, variables, encode, false) // [] or problems with positions
  */
 export function checkPlaceholders(
   source: string,
   nodes: readonly TemplateNode[],
   variables: Variables,
   encode?: Set<number>,
+  allowHttp = false,
 ): TemplateProblem[] {
+  const urlStart = allowHttp ? URL_START_WITH_HTTP : URL_START
   const marks: Marked[] = []
   const mark = (offset: number, variable: string | undefined, kind?: string): string => {
     marks.push({ offset, variable, kind })
@@ -163,7 +167,7 @@ export function checkPlaceholders(
           continue
         }
         const urlAtStart = value.startsWith(first[0]) && marks[index]?.kind === 'url'
-        if (!URL_START.test(value) && !urlAtStart) {
+        if (!urlStart.test(value) && !urlAtStart) {
           report(index, 'url_placeholder')
           continue
         }

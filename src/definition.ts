@@ -59,10 +59,14 @@ export interface MailTemplateDefinition<TVariables extends Variables = Variables
   readonly defaults: ReadonlyMap<string, CompiledTemplate>
 }
 
-/** The limits defaults are checked with: the largest the settings allow. */
+/**
+ * The limits defaults are checked with: the largest the settings allow (`http:` included). Each
+ * app checks its registered defaults again with its own settings (`MailTemplateService.register`).
+ */
 export const DEFINITION_LIMITS: PartLimits = Object.freeze({
   maxTemplateBytes: 1_000_000,
   maxRenderedBytes: 10_000_000,
+  allowHttp: true,
 })
 
 /** The longest description, in code points. */
@@ -155,7 +159,7 @@ function checkSpec(key: string, name: string, raw: unknown, top: boolean): void 
       `${name}: the description must be text of at most ${MAX_DESCRIPTION} characters`,
     )
   if (spec.kind !== 'list') {
-    if (!isValueOfKind(spec.kind, spec.sample))
+    if (!isValueOfKind(spec.kind, spec.sample, true))
       throw definitionError(key, `${name} needs a sample of its kind (${spec.kind})`)
     return
   }
@@ -183,7 +187,7 @@ function checkSpec(key: string, name: string, raw: unknown, top: boolean): void 
         typeof item === 'object' && item !== null && Object.hasOwn(item, field)
           ? (item as Readonly<Record<string, unknown>>)[field]
           : undefined
-      if (!isValueOfKind(kind, value))
+      if (!isValueOfKind(kind, value, true))
         throw definitionError(key, `${name}: every sample item needs ${field} of kind ${kind}`)
     }
   }
