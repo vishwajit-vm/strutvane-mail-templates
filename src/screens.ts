@@ -47,8 +47,18 @@ export const HISTORY_SCREEN_ID = 'mail-templates.history'
  * origin, no scripts, no forms, no navigation of the admin; the CSP blocks every load except
  * images over https and inline styles. A UI that can't do this must show the HTML as code.
  *
+ * **Why exported from the package entry?** It is the one definition of the contract (RFC-0036 §8,
+ * §17 item 2): a UI imports it instead of copying the values, so a later tightening of the CSP
+ * reaches every UI with the package upgrade. It is frozen, so no caller can loosen it for others.
+ *
  * @example
- * `<iframe sandbox="${PREVIEW_SANDBOX.sandbox}" csp="${PREVIEW_SANDBOX.csp}" srcdoc="…">`
+ * import { PREVIEW_SANDBOX } from '@strutvane/mail-templates'
+ *
+ * // `preview` is the `data` of `POST /api/_mail-templates/{key}/{locale}/preview`.
+ * const frame = document.createElement(PREVIEW_SANDBOX.frame)
+ * frame.setAttribute('sandbox', PREVIEW_SANDBOX.sandbox)
+ * frame.setAttribute('csp', PREVIEW_SANDBOX.csp)
+ * frame.srcdoc = preview.html
  */
 export const PREVIEW_SANDBOX: {
   readonly frame: 'iframe'

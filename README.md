@@ -104,7 +104,7 @@ PostgreSQL (with row-level security as a non-owner role) and SQLite are tested i
 
 ## Security
 
-**A UI that shows previews must render them in a sandboxed frame.** The package registers no editor screen in 0.1; any UI that previews (your own, or ui's future editor) uses `PREVIEW_SANDBOX` (exported): `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no loads except https and `cid:` images, inline styles only). A UI that can't do that shows the HTML as code, as the history screen does.
+**A UI that shows previews must render them in a sandboxed frame.** The package registers no editor screen in 0.1; any UI that previews (your own, or ui's future editor) uses `PREVIEW_SANDBOX` (`import { PREVIEW_SANDBOX } from '@strutvane/mail-templates'`, from 0.1.1): `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no loads except https and `cid:` images, inline styles only). A UI that can't do that shows the HTML as code, as the history screen does.
 
 See [docs/threat-model.md](docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
 

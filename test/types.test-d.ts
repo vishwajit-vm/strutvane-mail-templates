@@ -5,6 +5,7 @@ import { type SafeHtml, trustedHtml } from '@strutvane/framework'
 import { describe, expectTypeOf, it } from 'vitest'
 import { defineMailTemplate } from '../src/definition.ts'
 import { MailTemplatesError, type MailTemplatesErrorCode } from '../src/errors.ts'
+import { PREVIEW_SANDBOX } from '../src/index.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
 import type { TemplateDataOf } from '../src/variables.ts'
 
@@ -77,5 +78,14 @@ describe('public types', () => {
       variables: { name: { kind: 'text', sample: 3 } },
       defaults: { en: { subject: 'x', html: 'x' } },
     })
+  })
+
+  it('PREVIEW_SANDBOX is importable from the entry, literal-typed and read-only (#9)', () => {
+    expectTypeOf(PREVIEW_SANDBOX.frame).toEqualTypeOf<'iframe'>()
+    expectTypeOf(PREVIEW_SANDBOX.sandbox).toEqualTypeOf<''>()
+    expectTypeOf(PREVIEW_SANDBOX.required).toEqualTypeOf<true>()
+    expectTypeOf(PREVIEW_SANDBOX.csp).toEqualTypeOf<string>()
+    // @ts-expect-error: the contract can't be loosened by a caller (sandbox tokens re-enable scripts)
+    PREVIEW_SANDBOX.sandbox = 'allow-scripts'
   })
 })
