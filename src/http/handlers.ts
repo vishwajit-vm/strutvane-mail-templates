@@ -26,7 +26,13 @@
  *
  * @module
  */
-import type { AuthUser, HttpContext, MailManager, PolicyRegistry } from '@strutvane/framework'
+import type {
+  AuthUser,
+  CacheStore,
+  HttpContext,
+  MailManager,
+  PolicyRegistry,
+} from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
 import { currentTenant } from '@strutvane/framework/database'
 import { isMailTemplatesError, isTenantRequired, MailTemplatesError } from '../errors.ts'
@@ -43,7 +49,7 @@ import { json, problem, problemFrom } from './respond.ts'
  * What the handlers need.
  *
  * @example
- * createHandlers({ service, policies: () => app.make(PolicyRegistryToken), mail: () => app.make(MailManagerToken), logger, tenancy: false, now: () => clock.now() })
+ * createHandlers({ service, policies, mail, logger, tenancy: false, rateStore: () => app.make(RateLimitStoreToken), rateSecret })
  */
 export interface HandlerOptions {
   readonly service: MailTemplateService
@@ -54,8 +60,10 @@ export interface HandlerOptions {
   readonly logger: Logger
   /** The app uses tenancy (`config/tenancy.ts`): every route then needs a current tenant. */
   readonly tenancy: boolean
-  /** The time, from the app's clock (the test-mail limit). */
-  readonly now: () => number
+  /** The store test mails are counted in (`RateLimitStoreToken`), resolved per request. */
+  readonly rateStore: () => CacheStore
+  /** The HMAC key of the limiter's cache keys (`KeyringToken.derive('mail-templates.rate-limit')`). */
+  readonly rateSecret: Uint8Array
 }
 
 /**
@@ -89,7 +97,11 @@ const AUTHOR_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
  */
 export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
   const { service } = options
-  const limiter = new TestMailLimiter(service.settings.testMailsPerMinute, options.now)
+  const limiter = new TestMailLimiter(
+    service.settings.testMailsPerMinute,
+    options.rateStore,
+    options.rateSecret,
+  )
 
   const serve = async (
     ctx: HttpContext,
@@ -244,12 +256,7 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
         const input = checkTest(await ctx.body())
         if (!(await mayTemplate(registry, 'sendTest', user, { key, locale, to: input.to })))
           return problem('mail_templates_forbidden')
-        if (
-          !limiter.takeAll([
-            `user\u0000${currentTenant() ?? ''}\u0000${String(user.id)}`,
-            `to\u0000${recipientKey(input.to)}`,
-          ])
-        )
+        if (!(await limiter.take(currentTenant(), String(user.id), input.to)))
           return problem('mail_templates_rate_limited')
         const preview = await service.preview(
           key,
@@ -342,19 +349,4 @@ function isRequestError(error: unknown): boolean {
 function errorCode(error: unknown): string | undefined {
   const code = error instanceof Error ? (error as { readonly code?: unknown }).code : undefined
   return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : undefined
-}
-
-/**
- * The per-recipient limiter key of an address: the local part lower-cased and without a
- * `+suffix`, so `Ada@x`, `ADA@x` and `ada+1@x` (one mailbox at most providers) share one budget.
- * Only the key: the mail goes to the address as typed.
- *
- * @example
- * recipientKey('Ada+test@example.com') // 'ada@example.com'
- */
-export function recipientKey(address: string): string {
-  const at = address.lastIndexOf('@')
-  const local = address.slice(0, at).toLowerCase()
-  const plus = local.indexOf('+')
-  return `${plus > 0 ? local.slice(0, plus) : local}${address.slice(at)}`
 }

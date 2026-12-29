@@ -352,7 +352,13 @@ describe.each<EngineName>(['sqlite', 'pglite'])('service on %s', (engine) => {
     await t.as(undefined, async (service) => {
       expect((await service.resolve(welcome, 'en')).source).toBe('default')
     })
-    expect(t.logger.messages('warn')).toEqual([])
+    expect(
+      t.logger
+        .messages('warn')
+        .filter(
+          (message) => message !== 'mail-templates: test-mail limits are counted per process',
+        ),
+    ).toEqual([])
   })
 
   it('renders previews of the current wording, a version and draft parts', async () => {

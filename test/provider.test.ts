@@ -2,9 +2,15 @@
  * The provider: settings at boot, the service token, boot warnings for missing tables, the screens
  * it registers, and `mailTemplates()` without the provider.
  */
-import { Application, defineConfig } from '@strutvane/framework'
+import {
+  Application,
+  type CacheStore,
+  defineConfig,
+  MemoryCacheStore,
+  RateLimitStoreToken,
+} from '@strutvane/framework'
 import { MANIFEST_PATH, type PermissionProvider } from '@strutvane/framework/contracts'
-import { PermissionProviderToken } from '@strutvane/framework/core'
+import { PermissionProviderToken, systemClock } from '@strutvane/framework/core'
 import { describe, expect, it } from 'vitest'
 import { MailTemplatesError } from '../src/errors.ts'
 import { mailTemplates } from '../src/mail-templates.ts'
@@ -41,7 +47,41 @@ describe('MailTemplatesServiceProvider', () => {
     const t = await mailApp({ settings: { maxVersions: 7 } })
     expect(t.app.make(MailTemplateServiceToken).settings.maxVersions).toBe(7)
     expect(MailTemplatesServiceProviderDefault).toBe(MailTemplatesServiceProvider)
+    // The test app's rate-limit store is the memory cache: the only boot warning.
+    expect(t.logger.messages('warn')).toEqual([
+      'mail-templates: test-mail limits are counted per process',
+    ])
+  })
+
+  it('does not warn about the rate-limit store when it is shared', async () => {
+    const shared = new MemoryCacheStore({ clock: systemClock })
+    const keys: string[] = []
+    const store: CacheStore = {
+      get: (key) => shared.get(key),
+      has: (key) => shared.has(key),
+      put: (key, value, ttl) => shared.put(key, value, ttl),
+      add: (key, value, ttl) => shared.add(key, value, ttl),
+      increment: (key, by, ttl) => {
+        keys.push(key)
+        return shared.increment(key, by, ttl)
+      },
+      ttl: (key) => shared.ttl(key),
+      forget: (key) => shared.forget(key),
+      flush: () => shared.flush(),
+    }
+    const t = await mailApp({
+      beforeBoot: (app) => app.container.value(RateLimitStoreToken, store),
+    })
     expect(t.logger.messages('warn')).toEqual([])
+    // Test mails are counted in that store, under keyed hashes only.
+    const response = await t.json('POST', '/api/_mail-templates/account.welcome/en/test', {
+      actor: actor('1', ['admin']),
+      body: { to: 'ada@example.com' },
+    })
+    expect(response.status).toBe(202)
+    const counted = keys.filter((key) => key.startsWith('mail-templates:'))
+    expect(counted).toHaveLength(2)
+    expect(counted.join(' ')).not.toContain('ada')
   })
 
   it('warns once per missing table at boot', async () => {

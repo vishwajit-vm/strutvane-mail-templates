@@ -1,81 +1,131 @@
 /**
- * The test-mail limiter: at most `perMinute` test mails per user (and team) in any 60 seconds,
- * and as many per recipient address (across users and teams, so several accounts together can't
- * flood one mailbox).
+ * The test-mail limiter: at most `perMinute` test mails per user (and team) in a minute, and as
+ * many per recipient mailbox (across users and teams, so several accounts together can't flood one
+ * mailbox) (RFC-0036 §7).
  *
- * **Why its own limiter?** Send-test lets an editor make the app send mail to an address they
- * type: without a limit it is a spam relay with the app's sender reputation. The framework's
- * HTTP rate limiter counts requests per route group, not mails per user, so this counts exactly
- * what matters. It lives in memory (per process): a cluster of N processes allows N × the limit,
- * which is acceptable for a test button (RFC-0036 §6); the time comes from the framework's
- * `Clock`, so tests are exact.
+ * **Why count test mails at all?** Send-test lets an editor make the app send mail to an address
+ * they type: without a limit it is a spam relay with the app's sender reputation. The framework's
+ * HTTP rate limiter counts requests per route group, not mails per user and per recipient, so this
+ * counts exactly what matters.
  *
- * Bounded: at most {@link MAX_KEYS} users are tracked; the least recently used is forgotten first.
+ * **Where the counts live:** in the framework's rate-limit store (`RateLimitStoreToken`, the app's
+ * cache, the same counters the `throttle` middleware uses), so every process that shares the cache
+ * shares the limit. A per-process store (the memory cache) gets one boot warning from the
+ * provider: a cluster of N processes then allows N × the limit.
+ *
+ * **What the keys say:** nothing readable. Each key is an HMAC (SHA-256, 128 bits) of the
+ * normalised address, or of the team and user id, under a key derived from the app key with
+ * `KeyringToken.derive('mail-templates.rate-limit')`: the cache never holds a recipient address,
+ * and the same address maps to the same key in every process.
+ *
+ * Fixed windows: the first mail starts a 60-second counter. A refused mail counts against nobody:
+ * the counters it raised are given back.
  *
  * @module
  */
+import { createHmac } from 'node:crypto'
+import type { CacheStore } from '@strutvane/framework'
 
-/** The most users tracked at once. */
-export const MAX_KEYS = 10_000
+/** The window, in seconds. */
+export const WINDOW_SECONDS = 60
 
-/** The window, in milliseconds. */
-export const WINDOW_MS = 60_000
+/** The prefix of every key this package counts under. */
+export const RATE_KEY_PREFIX = 'mail-templates:test:'
+
+/** The keyring purpose the HMAC key is derived for. */
+export const RATE_KEY_PURPOSE = 'mail-templates.rate-limit'
 
 /**
- * A sliding-window limiter (see the module docs).
+ * A keyed hash (HMAC-SHA256, 128 bits as hex): how users and addresses appear in cache keys.
  *
  * @example
- * const limiter = new TestMailLimiter(5, () => clock.now())
- * if (!limiter.take('tenant:user')) return problem('mail_templates_rate_limited')
+ * keyedHash(secret, 'to\u0000ada@example.com') // '3f2a…' (32 hex characters)
+ */
+export function keyedHash(secret: Uint8Array, value: string): string {
+  return createHmac('sha256', secret).update(value).digest('hex').slice(0, 32)
+}
+
+/**
+ * The limiter (see the module docs).
+ *
+ * @example
+ * const limiter = new TestMailLimiter(5, () => app.make(RateLimitStoreToken), secret)
+ * if (!(await limiter.take(tenant, user.id, 'ada@example.com'))) return problem('mail_templates_rate_limited')
  */
 export class TestMailLimiter {
   readonly #perMinute: number
-  readonly #now: () => number
-  readonly #sent = new Map<string, number[]>()
+  readonly #store: () => CacheStore
+  readonly #secret: Uint8Array
 
-  constructor(perMinute: number, now: () => number) {
+  /**
+   * `store` is resolved per call, so a store bound after boot (tests, Redis) is used. `secret` is
+   * the same in every process (derived from the app key), so the counts agree.
+   */
+  constructor(perMinute: number, store: () => CacheStore, secret: Uint8Array) {
     this.#perMinute = perMinute
-    this.#now = now
+    this.#store = store
+    this.#secret = secret
   }
 
   /**
-   * Count one mail for `key`, if the limit allows it; `false` (and nothing counted) otherwise.
+   * The cache keys a test mail counts under: one for the user in their team, one for the
+   * recipient's mailbox (see {@link recipientKey}).
    *
    * @example
-   * limiter.take('t1:u7') // true
+   * limiter.keys('t1', '7', 'Ada+x@Example.com') // ['mail-templates:test:user:…', 'mail-templates:test:to:…']
    */
-  take(key: string): boolean {
-    return this.takeAll([key])
+  keys(tenant: string | undefined, userId: string, to: string): readonly string[] {
+    return [
+      `${RATE_KEY_PREFIX}user:${keyedHash(this.#secret, `user\u0000${tenant ?? ''}\u0000${userId}`)}`,
+      `${RATE_KEY_PREFIX}to:${keyedHash(this.#secret, `to\u0000${recipientKey(to)}`)}`,
+    ]
   }
 
   /**
-   * Count one mail for every key, if the limit allows it for all of them; `false` (and nothing
-   * counted for any key) otherwise.
+   * Count one test mail for the user and the recipient, if both are under the limit; `false` (and
+   * nothing counted) otherwise.
    *
    * @example
-   * limiter.takeAll(['user:t1:u7', 'to:ada@example.com']) // true
+   * await limiter.take('t1', '7', 'ada@example.com') // true
    */
-  takeAll(keys: readonly string[]): boolean {
-    const now = this.#now()
-    const windows = keys.map((key) => {
-      const recent = (this.#sent.get(key) ?? []).filter((at) => now - at < WINDOW_MS && at <= now)
-      // Re-inserting moves the key to the end: the Map's order is least recently used first.
-      this.#sent.delete(key)
-      this.#sent.set(key, recent)
-      return recent
-    })
-    if (windows.some((recent) => recent.length >= this.#perMinute)) return false
-    for (const recent of windows) recent.push(now)
-    while (this.#sent.size > MAX_KEYS) {
-      const oldest = this.#sent.keys().next()
-      if (oldest.done === true) break
-      this.#sent.delete(oldest.value)
+  async take(tenant: string | undefined, userId: string, to: string): Promise<boolean> {
+    const store = this.#store()
+    const counted: string[] = []
+    let allowed = true
+    try {
+      for (const key of this.keys(tenant, userId, to)) {
+        const count = await store.increment(key, 1, WINDOW_SECONDS)
+        counted.push(key)
+        if (count > this.#perMinute) {
+          allowed = false
+          break
+        }
+      }
+    } catch (error) {
+      await giveBack(store, counted)
+      throw error
     }
-    return true
+    if (!allowed) await giveBack(store, counted)
+    return allowed
   }
+}
 
-  /** How many users are tracked (for tests). */
-  get size(): number {
-    return this.#sent.size
-  }
+/** Give back the units a refused (or failed) mail took; best effort, a missed one only expires. */
+async function giveBack(store: CacheStore, keys: readonly string[]): Promise<void> {
+  for (const key of keys) await store.increment(key, -1, WINDOW_SECONDS).catch(() => undefined)
+}
+
+/**
+ * The per-recipient key of an address: the local part lower-cased and without a `+suffix`, the
+ * domain lower-cased, so `Ada@x`, `ADA@X` and `ada+1@x` (one mailbox at most providers) share
+ * one budget. Only the key: the mail goes to the address as typed.
+ *
+ * @example
+ * recipientKey('Ada+test@Example.com') // 'ada@example.com'
+ */
+export function recipientKey(address: string): string {
+  const at = address.lastIndexOf('@')
+  const local = address.slice(0, at).toLowerCase()
+  const plus = local.indexOf('+')
+  return `${plus > 0 ? local.slice(0, plus) : local}${address.slice(at).toLowerCase()}`
 }

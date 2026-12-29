@@ -11,8 +11,8 @@ import { compileParts, MAX_MARKUP_BYTES, renderCompiled } from '../src/compose.t
 import { defineMailTemplate } from '../src/definition.ts'
 import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
-import { recipientKey } from '../src/http/handlers.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
+import { recipientKey } from '../src/rate-limit.ts'
 import { PREVIEW_SANDBOX } from '../src/screens.ts'
 import { parseTemplate } from '../src/template/parse.ts'
 import {

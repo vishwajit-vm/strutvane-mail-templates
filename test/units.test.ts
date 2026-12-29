@@ -4,7 +4,8 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { PolicyRegistry } from '@strutvane/framework'
+import { MemoryCacheStore, type PolicyRegistry } from '@strutvane/framework'
+import { createTestClock } from '@strutvane/framework/core'
 import { describe, expect, it } from 'vitest'
 import {
   invalid,
@@ -19,7 +20,7 @@ import { problem, problemFrom } from '../src/http/respond.ts'
 import { checkEmpty, checkPreview, checkPublish, checkSave, checkTest } from '../src/input.ts'
 import { MAIL_TEMPLATES_MESSAGES } from '../src/messages.ts'
 import { isLocale, isTemplateKey, isVariableName, localeChain } from '../src/names.ts'
-import { MAX_KEYS, TestMailLimiter } from '../src/rate-limit.ts'
+import { keyedHash, TestMailLimiter } from '../src/rate-limit.ts'
 import { historyScreen, screenRegistrations } from '../src/screens.ts'
 import { editableLocale, resolveSettings } from '../src/settings.ts'
 
@@ -281,34 +282,71 @@ describe('errors and responses', () => {
 })
 
 describe('TestMailLimiter', () => {
-  it('allows perMinute mails in any 60 seconds, per key', () => {
-    let now = 0
-    const limiter = new TestMailLimiter(2, () => now)
-    expect([limiter.take('a'), limiter.take('a'), limiter.take('a'), limiter.take('b')]).toEqual([
-      true,
-      true,
-      false,
-      true,
-    ])
-    now = 59_999
-    expect(limiter.take('a')).toBe(false)
-    now = 60_000
-    expect(limiter.take('a')).toBe(true)
+  const secret = new Uint8Array(32).fill(7)
+  const setup = (perMinute: number) => {
+    const clock = createTestClock(0)
+    const store = new MemoryCacheStore({ clock })
+    return { clock, store, limiter: new TestMailLimiter(perMinute, () => store, secret) }
+  }
+
+  it('allows perMinute mails per user and per recipient in a 60-second window', async () => {
+    const { clock, limiter } = setup(2)
+    const take = (user: string, to: string) => limiter.take('t1', user, to)
+    expect([
+      await take('1', 'a@x.test'),
+      await take('1', 'b@x.test'),
+      await take('1', 'c@x.test'),
+      await take('2', 'd@x.test'),
+    ]).toEqual([true, true, false, true])
+    clock.advance(60_000)
+    expect(await take('1', 'e@x.test')).toBe(true)
   })
 
-  it('does not trust a clock that went backwards', () => {
-    let now = 100_000
-    const limiter = new TestMailLimiter(1, () => now)
-    expect(limiter.take('a')).toBe(true)
-    now = 0
-    expect(limiter.take('a')).toBe(true)
+  it('counts a mailbox across users and teams, and a refused mail against nobody', async () => {
+    const { limiter } = setup(1)
+    expect(await limiter.take('t1', '1', 'Ada+a@X.test')).toBe(true)
+    // Another user in another team, same mailbox: refused.
+    expect(await limiter.take('t2', '2', 'ada@x.test')).toBe(false)
+    // The refused mail gave its user unit back: user 2 may still mail someone else.
+    expect(await limiter.take('t2', '2', 'bob@x.test')).toBe(true)
   })
 
-  it('forgets the least recently used key past its bound', () => {
-    const limiter = new TestMailLimiter(1, () => 0)
-    for (let index = 0; index <= MAX_KEYS; index++) limiter.take(`k${index}`)
-    expect(limiter.size).toBe(MAX_KEYS)
-    expect(limiter.take('k0')).toBe(true)
+  it('keeps users of different teams apart', async () => {
+    const { limiter } = setup(1)
+    expect(await limiter.take('t1', '1', 'a@x.test')).toBe(true)
+    expect(await limiter.take('t2', '1', 'b@x.test')).toBe(true)
+    expect(await limiter.take(undefined, '1', 'c@x.test')).toBe(true)
+  })
+
+  it('keys counters by an HMAC: no address or id in the store, same key in every process', async () => {
+    const { store, limiter } = setup(5)
+    const keys = limiter.keys('t1', '7', 'ada@example.com')
+    expect(keys).toHaveLength(2)
+    for (const key of keys) {
+      expect(key).toMatch(/^mail-templates:test:(?:user|to):[0-9a-f]{32}$/)
+      expect(key).not.toContain('ada')
+      expect(key).not.toContain('example')
+    }
+    const other = new TestMailLimiter(5, () => store, secret)
+    expect(other.keys('t1', '7', 'ADA@example.com')).toEqual(keys)
+    const rotated = new TestMailLimiter(5, () => store, new Uint8Array(32).fill(8))
+    expect(rotated.keys('t1', '7', 'ada@example.com')).not.toEqual(keys)
+    expect(keyedHash(secret, 'x')).toHaveLength(32)
+  })
+
+  it('gives back what it counted when the store fails, and passes the error on', async () => {
+    const { store } = setup(5)
+    let calls = 0
+    const flaky = Object.create(store) as typeof store
+    flaky.increment = async (key, by, ttl) => {
+      calls++
+      if (calls === 2) throw new Error('store down')
+      return store.increment(key, by, ttl)
+    }
+    const limiter = new TestMailLimiter(5, () => flaky, secret)
+    await expect(limiter.take('t1', '1', 'a@x.test')).rejects.toThrow('store down')
+    const [userKey] = limiter.keys('t1', '1', 'a@x.test')
+    expect(await store.get(userKey ?? '')).toBe(0)
   })
 })
 

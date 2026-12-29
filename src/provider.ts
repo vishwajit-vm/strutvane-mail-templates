@@ -16,19 +16,36 @@
  *   the command; requests answer `503 mail_templates_unavailable`; mails send the code default.
  * - **A framework without the screen registry:** a debug line; the API works without screens.
  * - **`allowHttp: true` outside `APP_ENV=local`:** one warning at boot (RFC-0036 Q6).
+ * - **A per-process rate-limit store** (the memory cache): one warning at boot; each process then
+ *   counts test mails on its own.
+ * - **No app keyring** (no `APP_KEY`, outside `testing`): the boot fails naming the fix, because
+ *   test-mail counters are keyed by an HMAC derived from the app key.
  *
  * @module
  */
+import { randomBytes } from 'node:crypto'
 import {
   type Application,
+  type CacheStore,
+  KeyringToken,
   MailManagerToken,
+  MemoryCacheStore,
   PolicyRegistryToken,
+  RateLimitStoreToken,
   ServiceProvider,
 } from '@strutvane/framework'
-import { ClockToken, LoggerToken, ScreenRegistryToken } from '@strutvane/framework/core'
+import type { Container } from '@strutvane/framework/core'
+import {
+  ClockToken,
+  LoggerToken,
+  ScreenRegistryToken,
+  systemClock,
+} from '@strutvane/framework/core'
+import { MailTemplatesError } from './errors.ts'
 import { createHandlers, type MailTemplatesHandlers } from './http/handlers.ts'
 import { MAIL_TEMPLATES_MESSAGES_EN } from './messages.ts'
 import { rowModel, TEMPLATES_TABLE, VERSIONS_TABLE } from './orm.ts'
+import { RATE_KEY_PURPOSE } from './rate-limit.ts'
 import { MAIL_TEMPLATES_PACKAGE, screenRegistrations } from './screens.ts'
 import { MailTemplateService } from './service.ts'
 import { CONFIG_KEY, type MailTemplatesSettings, resolveSettings } from './settings.ts'
@@ -73,7 +90,8 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
         mail: () => app.make(MailManagerToken),
         logger: app.make(LoggerToken).child({ module: 'mail-templates' }),
         tenancy: tenancyOn(app),
-        now: () => app.make(ClockToken).now(),
+        rateStore: () => rateStore(app.container),
+        rateSecret: rateSecret(app),
       })
       return handlers
     }
@@ -128,6 +146,12 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
       })
     const container = app.container
     if (!settings.routes) return
+    // Fails the boot without a keyring (outside testing), instead of at the first test mail.
+    rateSecret(app)
+    if (rateStore(container) instanceof MemoryCacheStore)
+      logger.warn('mail-templates: test-mail limits are counted per process', {
+        hint: 'The rate-limit store is the memory cache, so each process allows testMailsPerMinute on its own. Use a shared cache store (database, redis) in config/cache.ts for one limit across processes.',
+      })
     if (!container.has(ScreenRegistryToken)) {
       logger.debug(
         'mail-templates: no screen registry (framework older than 0.5); no admin screens',
@@ -142,6 +166,46 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
 }
 
 export default MailTemplatesServiceProvider
+
+/** One fallback store per container when the app bound none (a bare kernel, tests). */
+const fallbackStores = new WeakMap<Container, CacheStore>()
+
+/** The app's rate-limit store, or an in-memory one when none is bound. */
+function rateStore(container: Container): CacheStore {
+  if (container.has(RateLimitStoreToken)) return container.make(RateLimitStoreToken)
+  let store = fallbackStores.get(container)
+  if (store === undefined) {
+    store = new MemoryCacheStore({
+      clock: container.has(ClockToken) ? container.make(ClockToken) : systemClock,
+    })
+    fallbackStores.set(container, store)
+  }
+  return store
+}
+
+/** One random key per app when it has no keyring in `testing` (counts stay within the process). */
+const testingSecrets = new WeakMap<Application, Uint8Array>()
+
+/**
+ * The HMAC key of the test-mail counters: the keyring's subkey for `mail-templates.rate-limit`
+ * (the current key: a rotation starts the windows again). Without a keyring the boot fails, except
+ * in `testing`, where a random key per app is enough.
+ */
+function rateSecret(app: Application): Uint8Array {
+  if (app.container.has(KeyringToken)) return app.make(KeyringToken).derive(RATE_KEY_PURPOSE)
+  if (app.environment === 'testing') {
+    let secret = testingSecrets.get(app)
+    if (secret === undefined) {
+      secret = randomBytes(32)
+      testingSecrets.set(app, secret)
+    }
+    return secret
+  }
+  throw new MailTemplatesError('mail_templates_invalid_config', {
+    message:
+      'mail-templates: no app keyring is bound, so test-mail counters cannot be keyed. Set APP_KEY (node strut key:generate).',
+  })
+}
 
 /** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
 function tenancyOn(app: Application): boolean {
