@@ -7,7 +7,12 @@
  *    overwriting yours);
  * 2. writes the `create_mail_templates_tables` migration (fixed name: installing twice never
  *    makes a second copy), with the tenant column when the app has tenancy (`--tenancy` /
- *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`);
+ *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`). Before it does, it
+ *    **refuses** (and changes nothing) when the app already declares a table named
+ *    `mail_templates` or `mail_template_versions` (`install/clash.ts`), or when
+ *    `config/tenancy.ts` computes `enabled` (from the environment, say) and neither flag says
+ *    which: a tenancy app must never get tables without the tenant column by accident (RFC-0036
+ *    §9, RFC-0029);
  * 3. lists `MailTemplatesServiceProvider` in `bootstrap/providers.ts` and `mailTemplates` in
  *    `config/index.ts`.
  *
@@ -21,6 +26,7 @@
  * @module
  */
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
+import { assertNoTableClash, MailTemplatesInstallError } from './install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -46,10 +52,18 @@ export const installer: DevkitInstaller = {
   name: '@strutvane/mail-templates',
   description: 'Mail templates: config, policy, migration and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
+    // The refusals come first, before anything is staged (fail closed). Once our migration exists
+    // the tables are ours, so a second install neither scans nor re-decides tenancy.
+    const migration = (await ctx.fs.exists(MIGRATION_PATH))
+      ? undefined
+      : await (async () => {
+          await assertNoTableClash(ctx.projectRoot, [MIGRATION_PATH])
+          return tenancyOf(ctx)
+        })()
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
     await writeOnce(ctx, POLICY_PATH, POLICY_SOURCE)
-    if (!(await ctx.fs.exists(MIGRATION_PATH))) {
-      const { tenancy, column } = await tenancyOf(ctx)
+    if (migration !== undefined) {
+      const { tenancy, column } = migration
       await ctx.fs.write(MIGRATION_PATH, migrationSource(tenancy, column))
       ctx.log.info(
         tenancy
@@ -82,20 +96,51 @@ async function writeOnce(ctx: DevkitInstallContext, path: string, source: string
 
 /**
  * Does the app use tenancy, and with which column? An explicit answer (`--tenancy` /
- * `--no-tenancy`) wins; otherwise `config/tenancy.ts` saying `enabled: true`, and its `column`
- * (default `tenant_id`). Comments are ignored (the skeleton's comment mentions `enabled: true`).
+ * `--no-tenancy`) wins; otherwise `config/tenancy.ts`, and its `column` (default `tenant_id`).
+ *
+ * @throws MailTemplatesInstallError `tenancy_unknown` when the file computes `enabled` and no
+ * flag was given
  */
 async function tenancyOf(
   ctx: DevkitInstallContext,
 ): Promise<{ readonly tenancy: boolean; readonly column: string }> {
   const exists = await ctx.fs.exists('config/tenancy.ts')
-  const code = exists
-    ? (await ctx.fs.read('config/tenancy.ts'))
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:'"])\/\/.*$/gm, '$1')
-    : ''
+  const code = exists ? withoutComments(await ctx.fs.read('config/tenancy.ts')) : ''
   const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
   const answer = ctx.answers['tenancy']
-  const tenancy = typeof answer === 'boolean' ? answer : /\benabled\s*:\s*true\b/.test(code)
-  return { tenancy, column }
+  if (typeof answer === 'boolean') return { tenancy: answer, column }
+  const enabled = tenancyEnabledIn(code)
+  if (enabled === 'computed')
+    throw new MailTemplatesInstallError(
+      'tenancy_unknown',
+      'install:mail-templates stopped: config/tenancy.ts computes enabled (from the environment, say), so the installer cannot tell whether the tables need a tenant column. Run it again with --tenancy or --no-tenancy. Nothing was changed.',
+    )
+  return { tenancy: enabled, column }
+}
+
+/**
+ * What `config/tenancy.ts` (comments removed) says about `enabled`: a literal `true` or `false`,
+ * `false` when it doesn't mention it (the framework's default), and `computed` for anything else
+ * (`env('TENANCY') === 'on'`, a variable, a shorthand property). Pure.
+ *
+ * @example
+ * tenancyEnabledIn("export default defineConfig(() => ({ enabled: true }))") // true
+ * tenancyEnabledIn("({ enabled: env.boolean('TENANCY') })") // 'computed'
+ */
+export function tenancyEnabledIn(code: string): boolean | 'computed' {
+  const values = [...code.matchAll(/(?<![\w$.])enabled\s*:\s*([^,}\n]*)/g)].map((match) =>
+    (match[1] ?? '').trim().replace(/\s+as\s+const$/, ''),
+  )
+  // A shorthand property (`{ enabled }`, `{ column, enabled, }`) reads a variable.
+  const shorthand = /[{,]\s*enabled\s*[,}]/.test(code)
+  if (values.length === 0) return shorthand ? 'computed' : false
+  if (shorthand || values.length > 1) return 'computed'
+  if (values[0] === 'true') return true
+  if (values[0] === 'false') return false
+  return 'computed'
+}
+
+/** Remove comments: the skeleton's own comment mentions `enabled: true` in prose. */
+function withoutComments(code: string): string {
+  return code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1')
 }

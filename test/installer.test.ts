@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { replayInSandbox } from '@strutvane/framework/database'
 import { checkIdempotent, runInstaller } from '@strutvane/framework/devkit'
 import { describe, expect, it } from 'vitest'
+import { packageTablesIn } from '../src/install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -16,7 +17,7 @@ import {
   POLICY_PATH,
   POLICY_SOURCE,
 } from '../src/install/stubs.ts'
-import installerDefault, { installer } from '../src/installer.ts'
+import installerDefault, { installer, tenancyEnabledIn } from '../src/installer.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { tempDir } from './helpers/app.ts'
 
@@ -180,4 +181,81 @@ describe('installer', () => {
       })
     },
   )
+
+  it.each([
+    ["schema.create('mail_templates', (t) => {})", 'database/migrations/2026_01_01_x.ts'],
+    [
+      'await db.run(sql`CREATE TABLE IF NOT EXISTS "mail_template_versions" (id int)`)',
+      'database/migrations/nested/x.ts',
+    ],
+    ["export class Old extends Model('Mail_Templates', {}) {}", 'app/models/old.model.ts'],
+  ])('refuses a table-name clash before writing anything (%s)', async (source, path) => {
+    const root = skeleton()
+    mkdirSync(join(root, ...path.split('/').slice(0, -1)), { recursive: true })
+    writeFileSync(join(root, ...path.split('/')), source)
+    const outcome = await runInstaller(installer, { projectRoot: root }).then(
+      (result) => ({ committed: result.committed, error: undefined as unknown }),
+      (error: unknown) => ({ committed: false, error }),
+    )
+    expect(outcome.committed).toBe(false)
+    expect(String(outcome.error ?? '')).toMatch(/already has a table/)
+    expect(() => read(root, MIGRATION_PATH)).toThrow()
+    expect(() => read(root, CONFIG_PATH)).toThrow()
+    expect(read(root, 'bootstrap/providers.ts')).toBe(PROVIDERS)
+  })
+
+  it('does not scan again once its own migration exists (a reinstall changes nothing)', async () => {
+    const root = skeleton()
+    await runInstaller(installer, { projectRoot: root })
+    writeFileSync(
+      join(root, 'database', 'migrations', 'z_reads.ts'),
+      "export const q = db.table('mail_templates')",
+    )
+    expect(await checkIdempotent(installer, { projectRoot: root })).toEqual([])
+  })
+
+  it('finds only real declarations of its tables', () => {
+    expect(packageTablesIn("schema.table('mail_templates', (t) => {})")).toEqual(['mail_templates'])
+    expect(packageTablesIn("schema.rename('old', 'mail_template_versions')")).toEqual([
+      'mail_template_versions',
+    ])
+    expect(packageTablesIn("t.json('mail_templates')")).toEqual([])
+    expect(packageTablesIn("schema.create('mail_templates_extra', () => {})")).toEqual([])
+  })
+
+  it('refuses a computed tenancy enabled without --tenancy or --no-tenancy', async () => {
+    const root = skeleton()
+    writeFileSync(
+      join(root, 'config', 'tenancy.ts'),
+      "export default { enabled: env.boolean('TENANCY', false), column: 'tenant_id' }\n",
+    )
+    const outcome = await runInstaller(installer, { projectRoot: root }).then(
+      (result) => ({ committed: result.committed, error: undefined as unknown }),
+      (error: unknown) => ({ committed: false, error }),
+    )
+    expect(outcome.committed).toBe(false)
+    expect(String(outcome.error ?? '')).toMatch(/--tenancy or --no-tenancy/)
+    expect(() => read(root, MIGRATION_PATH)).toThrow()
+    await runInstaller(installer, { projectRoot: root, answers: { tenancy: true } })
+    expect(read(root, MIGRATION_PATH)).toContain("t.tenant('tenant_id')")
+    const off = skeleton()
+    writeFileSync(
+      join(off, 'config', 'tenancy.ts'),
+      'const enabled = true\nexport default { enabled }\n',
+    )
+    await runInstaller(installer, { projectRoot: off, answers: { tenancy: false } })
+    expect(read(off, MIGRATION_PATH)).not.toContain('t.tenant(')
+  })
+
+  it('reads enabled as a literal, missing, or computed', () => {
+    expect(tenancyEnabledIn('export default { enabled: true }')).toBe(true)
+    expect(tenancyEnabledIn('export default { enabled: false as const }')).toBe(false)
+    expect(tenancyEnabledIn("export default { column: 'team_id' }")).toBe(false)
+    expect(tenancyEnabledIn("({ enabled: process.env['T'] === '1' })")).toBe('computed')
+    expect(tenancyEnabledIn('({ enabled })')).toBe('computed')
+    expect(tenancyEnabledIn('({ column, enabled, })')).toBe('computed')
+    expect(tenancyEnabledIn('({ enabled: true, other: { enabled: false } })')).toBe('computed')
+    // Another key that merely ends in "enabled" is not it.
+    expect(tenancyEnabledIn('({ rlsEnabled: x, enabled: true })')).toBe(true)
+  })
 })

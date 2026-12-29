@@ -77,6 +77,7 @@ export class MailTemplatesServiceProvider extends ServiceProvider {
     this.#settings = settings
     const service = new MailTemplateService(settings, {
       logger: () => app.make(LoggerToken).child({ module: 'mail-templates' }),
+      tenancy: () => tenancyOn(app),
     })
     app.container.value(MailTemplateServiceToken, service)
     app.addMessages(MAIL_TEMPLATES_MESSAGES_EN)

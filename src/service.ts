@@ -24,6 +24,7 @@
  * @module
  */
 import type { Logger } from '@strutvane/framework/contracts'
+import { currentTenant } from '@strutvane/framework/database'
 import { CompileCache } from './compile-cache.ts'
 import {
   type CompiledTemplate,
@@ -211,6 +212,11 @@ export interface HistoryQuery {
 /** What the service needs from the app, resolved lazily (bound after `register()`). */
 export interface ServiceDeps {
   readonly logger: () => Logger
+  /**
+   * Does the app use tenancy (read the runtime's way, per call)? Default: no. With tenancy off, a
+   * current team is refused rather than served from app-wide rows (RFC-0036 §7).
+   */
+  readonly tenancy?: () => boolean
 }
 
 /**
@@ -235,15 +241,36 @@ export class MailTemplateService {
     this.#cache = new CompileCache(settings)
   }
 
-  /** The model classes, made on first use (a service that never touches the database makes none). */
+  /**
+   * The model classes, made on first use (a service that never touches the database makes none).
+   * Every database access passes here, so the tenancy check below guards all of them.
+   */
   get #templates(): RowModel {
+    this.#assertTenancyMatches()
     this.#templatesModel ??= rowModel(TEMPLATES_TABLE)
     return this.#templatesModel
   }
 
   get #versions(): RowModel {
+    this.#assertTenancyMatches()
     this.#versionsModel ??= rowModel(VERSIONS_TABLE)
     return this.#versionsModel
+  }
+
+  /**
+   * A current team while tenancy reads as off means the tables have no tenant column (or the app's
+   * config and its runtime disagree): serving app-wide rows would hand one team's wording to every
+   * team. Refused: requests answer 503, sends fall back to the code default with a warning.
+   *
+   * @throws MailTemplatesError `mail_templates_unavailable`
+   */
+  #assertTenancyMatches(): void {
+    if (this.#deps.tenancy?.() === true || currentTenant() === undefined) return
+    throw new MailTemplatesError('mail_templates_unavailable', {
+      message:
+        'mail-templates: a team is current but tenancy reads as off (config/tenancy.ts), so app-wide templates are not served to it.',
+      hint: 'Turn tenancy on in config/tenancy.ts and reinstall with node strut install:mail-templates --tenancy before migrating, or run the code outside a team.',
+    })
   }
 
   /**

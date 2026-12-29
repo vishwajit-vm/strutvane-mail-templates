@@ -4,6 +4,7 @@
  * messages from the `mail-templates.*` catalog. One `describe` per follow-up.
  */
 import { trustedHtml } from '@strutvane/framework'
+import { runWithTenant } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
 import { compileParts, renderCompiled } from '../src/compose.ts'
 import { defineMailTemplate } from '../src/definition.ts'
@@ -11,7 +12,7 @@ import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
 import { resolveSettings } from '../src/settings.ts'
 import { checkData, sampleProblem, urlValue, type Variables } from '../src/variables.ts'
-import { mailApp, WELCOME_DATA, welcome } from './helpers/app.ts'
+import { actor, mailApp, TENANT_A, WELCOME_DATA, welcome } from './helpers/app.ts'
 
 const VARS = {
   name: { kind: 'text', sample: 'Ada' },
@@ -147,5 +148,66 @@ describe('follow-up 5: http: is refused unless allowHttp', () => {
         .messages('warn')
         .filter((message) => message === 'mail-templates: allowHttp is on outside local'),
     ).toHaveLength(1)
+  })
+})
+
+describe('follow-up 6: a current team while tenancy reads as off is refused', () => {
+  const BASE = '/api/_mail-templates'
+  const PARTS = { subject: 'Hello {{ name }}', html: '<p>Hello {{ name }}</p>' }
+
+  it('answers 503 to a request with a team, before any table is read', async () => {
+    const t = await mailApp()
+    const admin = actor('1', ['admin'])
+    expect(
+      (await t.json('POST', `${BASE}/account.welcome/en/versions`, { actor: admin, body: PARTS }))
+        .status,
+    ).toBe(201)
+    // The framework only sets a team in a tenancy app; a team current around the request stands
+    // for a runtime that disagrees with config/tenancy.ts.
+    for (const [method, path, body] of [
+      ['GET', BASE, undefined],
+      ['GET', `${BASE}/account.welcome/en/versions`, undefined],
+      ['POST', `${BASE}/account.welcome/en/preview`, PARTS],
+      ['POST', `${BASE}/account.welcome/en/versions`, PARTS],
+    ] as const) {
+      const response = await runWithTenant(TENANT_A, () =>
+        t.json(method, path, { actor: admin, ...(body === undefined ? {} : { body }) }),
+      )
+      expect(response.body).toMatchObject({ status: 503, code: 'mail_templates_unavailable' })
+    }
+    expect(t.logger.messages('warn')).toContain(
+      'mail-templates: a team is current but tenancy reads as off',
+    )
+    // Nothing was written for the team: still one version, app-wide.
+    const versions = await t.json('GET', `${BASE}/account.welcome/en/versions`, { actor: admin })
+    expect(versions.body).toMatchObject({ data: [{ version: 1 }] })
+  })
+
+  it('refuses the service’s reads and writes, and sends the code default instead of app-wide wording', async () => {
+    const t = await mailApp()
+    await t.as(undefined, async (service) => {
+      await service.save(
+        'account.welcome',
+        'en',
+        { parts: PARTS, baseVersion: 0, publish: true },
+        '1',
+      )
+    })
+    await t.as(TENANT_A, async (service) => {
+      await expect(service.list()).rejects.toMatchObject({ code: 'mail_templates_unavailable' })
+      await expect(
+        service.save(
+          'account.welcome',
+          'en',
+          { parts: PARTS, baseVersion: 1, publish: false },
+          '1',
+        ),
+      ).rejects.toMatchObject({ code: 'mail_templates_unavailable' })
+      const mail = await service.renderMail(welcome, 'en', WELCOME_DATA)
+      expect(mail.subject).toBe('Welcome, Grace')
+    })
+    await t.as(undefined, async (service) => {
+      expect((await service.renderMail(welcome, 'en', WELCOME_DATA)).subject).toBe('Hello Grace')
+    })
   })
 })

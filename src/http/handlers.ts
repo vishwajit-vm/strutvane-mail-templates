@@ -111,6 +111,14 @@ export function createHandlers(options: HandlerOptions): MailTemplatesHandlers {
       if (ctx.user === null) return problem('mail_templates_unauthenticated')
       if (options.tenancy && currentTenant() === undefined)
         return problem('mail_templates_tenant_required')
+      // The other way round (a team, tenancy off) the service refuses every database access with
+      // 503; checked here too so nothing at all is served (a draft preview reads no table).
+      if (!options.tenancy && currentTenant() !== undefined) {
+        options.logger.warn('mail-templates: a team is current but tenancy reads as off', {
+          hint: 'Turn tenancy on in config/tenancy.ts (and install the tables with --tenancy).',
+        })
+        return problem('mail_templates_unavailable')
+      }
       return await work(ctx.user, options.policies())
     } catch (error) {
       if (isMailTemplatesError(error)) return problemFrom(error)
