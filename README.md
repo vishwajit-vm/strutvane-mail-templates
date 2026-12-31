@@ -34,7 +34,7 @@ node strut install:mail-templates   # config/mail-templates.ts, app/policies/mai
 node strut migrate
 ```
 
-The installer reads tenancy from `config/tenancy.ts` and adds no `.env` keys. It only decides on its own when the file holds one plain `enabled: true` or `enabled: false` (or there is no tenancy config at all: off); if `enabled` is computed (`env(...)`, a variable, a spread, a shared object) or the config is another file type, it stops and asks for `--tenancy` or `--no-tenancy`. It also stops, before writing anything, if the app already declares a `mail_templates` or `mail_template_versions` table (in a migration or a model). Installing twice changes nothing; uninstalling removes the provider and the config entry and keeps your files and data.
+The installer reads tenancy from `config/tenancy.ts` and adds no `.env` keys. It only decides on its own when the file holds one plain `enabled: true` or `enabled: false`, with the key bare or quoted (so the JSON-style file `npm create strutvane` writes, `"enabled": true`, is read), or there is no tenancy config at all (off); if `enabled` is computed (`env(...)`, a variable, a spread, a shared object) or the config is another file type, it stops and asks for `--tenancy` or `--no-tenancy`. It also stops, before writing anything, if the app already declares a `mail_templates` or `mail_template_versions` table (in a migration or a model). Installing twice changes nothing; uninstalling removes the provider and the config entry and keeps your files and data.
 
 At runtime, a request that arrives with a current team while tenancy reads as off is refused (503 `mail_templates_unavailable`, logged once per process): the tables would hold no tenant column to keep teams apart.
 
@@ -94,7 +94,7 @@ The data is type-checked against the variables (`html` values must be `SafeHtml`
 
 ## Config
 
-`config/mail-templates.ts` (every key has a safe default): `defaultLocale`, `fallbackLocale`, `locales` (`null` = the locales each template has a code default in; list more to let teams add languages), `maxVersions` (50), `maxTemplateBytes` (100,000), `maxRenderedBytes` (1,000,000), `maxListItems` (200), `testMailsPerMinute` (5), `testMailer`, `path` (`/api/_mail-templates`), `routes` (`true`), `allowHttp` (`false`), `uiPath` (`/mail-templates`, the history screen's path), `permissions: { view }` (`mail_templates.view`, the screen's permission). See [docs/usage.md](docs/usage.md).
+`config/mail-templates.ts` (every key has a safe default): `defaultLocale`, `fallbackLocale`, `locales` (`null` = the locales each template has a code default in; list more to let teams add languages), `maxVersions` (50), `maxTemplateBytes` (100,000), `maxRenderedBytes` (1,000,000), `maxListItems` (200), `testMailsPerMinute` (5), `testMailer`, `path` (`/api/_mail-templates`), `routes` (`true`), `allowHttp` (`false`), `uiPath` (`/mail-templates`, the history screen's path), `permissions: { view }` (`mail_templates.view`, the screen's permission). See [docs/usage.md](https://github.com/vishwajit-vm/strutvane-mail-templates/blob/main/docs/usage.md).
 
 **Test-mail limits** (`testMailsPerMinute` per user in a team and per recipient mailbox) are counted in the framework's rate-limit store (`RateLimitStoreToken`), so every process of the app shares them when that store is shared (Redis, the database). The keys are HMACs of the user and the mailbox under a subkey derived from the app key (`KeyringToken`), so the store never holds an address. With the default in-memory store each process counts alone; the provider says so at boot.
 
@@ -110,9 +110,9 @@ PostgreSQL (with row-level security as a non-owner role) and SQLite are tested i
 default-src 'none'; img-src https: cid:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'
 ```
 
-The package defines this contract as `PREVIEW_SANDBOX` (`src/screens.ts`), but 0.1.0 doesn't export it from `@strutvane/mail-templates`, so copy the values above for now ([#9](https://github.com/vishwajit-vm/strutvane-mail-templates/issues/9) tracks exporting it). A UI that can't do that shows the HTML as code, as the history screen does.
+From 0.1.1 the package exports this contract as `PREVIEW_SANDBOX` (`import { PREVIEW_SANDBOX } from '@strutvane/mail-templates'`): import it instead of copying the values, so a later tightening reaches your UI with the upgrade. A UI that can't do that shows the HTML as code, as the history screen does.
 
-See [docs/threat-model.md](docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
+See [docs/threat-model.md](https://github.com/vishwajit-vm/strutvane-mail-templates/blob/main/docs/threat-model.md): template injection, XSS, header injection, tenant isolation (PostgreSQL row-level security and composite foreign keys), deny-by-default editing, size limits, test-mail abuse.
 
 ## Not in 0.1
 

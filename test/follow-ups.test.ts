@@ -5,7 +5,13 @@
  */
 import { trustedHtml } from '@strutvane/framework'
 import type { ValidationIssue } from '@strutvane/framework/contracts'
-import { createMessages, defineMessages, ErrorRegistryToken } from '@strutvane/framework/core'
+import {
+  createMessages,
+  defineMessages,
+  ErrorRegistryToken,
+  StrutvaneError,
+  toProblem,
+} from '@strutvane/framework/core'
 import { runWithTenant } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
 import { compileParts, renderCompiled } from '../src/compose.ts'
@@ -20,7 +26,7 @@ import {
   registerMailTemplatesErrors,
 } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
-import { problem, problemFrom } from '../src/http/respond.ts'
+import { problem, problemFrom, problemType } from '../src/http/respond.ts'
 import { MailTemplateTestMail } from '../src/mailable.ts'
 import {
   createTranslator,
@@ -287,6 +293,16 @@ describe('follow-up 1: every user-facing text is a mail-templates.* catalog key'
     expect(createTranslator(() => undefined)('mail-templates.test.prefix')).toBe('[Test]')
   })
 
+  it('types every problem the way the framework does, never about:blank (A-03)', async () => {
+    for (const code of Object.keys(PROBLEMS) as (keyof typeof PROBLEMS)[]) {
+      const framework = toProblem(new StrutvaneError(code)).type
+      expect(problemType(code)).toBe(framework)
+      expect(((await problem(code).json()) as { type: string }).type).toBe(framework)
+      const thrown = (await problemFrom(new MailTemplatesError(code)).json()) as { type: string }
+      expect(thrown.type).toBe(framework)
+    }
+  })
+
   it('answers a problem from the catalog, without the English message of the error', async () => {
     const t = createTranslator(() =>
       de({ 'mail-templates.problem.mail_templates_unavailable.title': 'Nicht verfügbar' }),
@@ -298,7 +314,7 @@ describe('follow-up 1: every user-facing text is a mail-templates.* catalog key'
     })
     const body = (await problemFrom(error, tde).json()) as Record<string, unknown>
     expect(body).toEqual({
-      type: 'about:blank',
+      type: 'https://strutvane.dev/errors/mail-templates-unavailable',
       title: 'Nicht verfügbar',
       status: 503,
       code: 'mail_templates_unavailable',

@@ -1,5 +1,14 @@
 # @strutvane/mail-templates
 
+## 0.1.1
+
+### Patch Changes
+
+- 2e221c8: Export `PREVIEW_SANDBOX` from the package entry, as RFC-0036 §8 says (#9). It is the frozen contract for showing a rendered preview: an `<iframe sandbox="" srcdoc="…">` with its CSP (no scripts, no forms, no loads except https and `cid:` images, inline styles only). In 0.1.0 it was defined but only reachable from inside the package, so `import { PREVIEW_SANDBOX } from '@strutvane/mail-templates'` failed; a UI that previews can now import it instead of copying the values.
+- 5da2e60: `install:mail-templates` now installs into a teams app made by `npm create strutvane` (acceptance A-16). That installer writes `config/tenancy.ts` as JSON (`"enabled": true`, `"column": "tenant_id"`), and 0.1.0 read only a bare `enabled:` key, so it stopped with "does not say enabled: true or enabled: false plainly" and asked for `--tenancy`. A bare, `'single'` or `"double"` quoted key is now read the same way, for `enabled` and for `column` (a quoted custom column such as `"column": "team_id"` was silently ignored before, giving `tenant_id`). Anything the installer can't be sure of still stops it: a computed value, a spread, a computed or template-literal key, or the key written twice.
+- 66cecd6: Problem answers now carry `type: "https://strutvane.dev/errors/<code>"` (for example `.../mail-templates-not-found`), spelled exactly as the framework's own problems are, instead of `about:blank` (acceptance A-03). A client that branches on `type` now sees one scheme for framework and add-on errors; `code`, `title`, `hint` and `issues` are unchanged.
+- 237be82: The README's links to `docs/usage.md` and `docs/threat-model.md` now point to GitHub, so they work from the README shipped on npm, where the `docs/` folder isn't included (acceptance A-17).
+
 ## 0.1.0
 
 ### Minor Changes

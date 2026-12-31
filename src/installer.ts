@@ -7,7 +7,8 @@
  *    overwriting yours);
  * 2. writes the `create_mail_templates_tables` migration (fixed name: installing twice never
  *    makes a second copy), with the tenant column when the app has tenancy (`--tenancy` /
- *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`). Before it does, it
+ *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`, key bare or quoted as the
+ *    create-strutvane installer writes it). Before it does, it
  *    **refuses** (and changes nothing) when the app already declares a table named
  *    `mail_templates` or `mail_template_versions` (`install/clash.ts`), or when
  *    `config/tenancy.ts` computes `enabled` (from the environment, say) and neither flag says
@@ -105,7 +106,7 @@ const OTHER_TENANCY_FILES: readonly string[] = Object.freeze(
  * `tenant_id`).
  *
  * @throws MailTemplatesInstallError `tenancy_unknown` when the file doesn't say `enabled: true`
- * or `enabled: false` plainly (it computes it, spreads another object, or is another file type)
+ * or `enabled: false` plainly (bare or quoted key) (it computes it, spreads another object, or is another file type)
  * and no flag was given
  */
 async function tenancyOf(
@@ -113,7 +114,7 @@ async function tenancyOf(
 ): Promise<{ readonly tenancy: boolean; readonly column: string }> {
   const exists = await ctx.fs.exists('config/tenancy.ts')
   const code = exists ? withoutComments(await ctx.fs.read('config/tenancy.ts')) : ''
-  const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
+  const column = tenantColumnIn(code) ?? 'tenant_id'
   const answer = ctx.answers['tenancy']
   if (typeof answer === 'boolean') return { tenancy: answer, column }
   let enabled: boolean | 'computed' = exists ? tenancyEnabledIn(code) : false
@@ -128,21 +129,51 @@ async function tenancyOf(
 }
 
 /**
+ * A property key spelled plainly: bare, or as a `'single'` or `"double"` quoted literal (the
+ * create-strutvane installer writes `config/tenancy.ts` as JSON, so its keys are `"enabled"` and
+ * `"column"`, acceptance A-16). The lookarounds keep a longer name (`rlsEnabled`, `x.enabled`)
+ * and a word inside another string (`"note": "enabled: true"`) from matching; the backreference
+ * makes the closing quote match the opening one. Group 1 is the key's quote.
+ */
+function plainKey(name: string): string {
+  return `(?<![\\w$.'"])(?:(['"])${name}\\1|${name}(?![\\w$'"]))\\s*:`
+}
+
+const ENABLED_VALUE = new RegExp(`${plainKey('enabled')}\\s*([^,}\\n]*)`, 'g')
+const TENANT_COLUMN = new RegExp(`${plainKey('column')}\\s*(['"])([a-z][a-z0-9_]{0,62})\\2`)
+
+/**
+ * The tenant column `config/tenancy.ts` (comments removed) names, bare or quoted key, or
+ * `undefined` when it names none the installer can read (the caller falls back to `tenant_id`,
+ * and the migration builder refuses an unsafe name). Pure.
+ *
+ * @example
+ * tenantColumnIn('export default { "enabled": true, "column": "team_id" }') // 'team_id'
+ */
+export function tenantColumnIn(code: string): string | undefined {
+  return TENANT_COLUMN.exec(code)?.[3]
+}
+
+/**
  * What `config/tenancy.ts` (comments removed) says about `enabled`: `true` or `false` only when
- * it holds exactly one unquoted `enabled: true` or `enabled: false` and nothing that could set
- * it another way (a spread, a quoted or computed key, a shorthand property); `computed` for
- * anything else, a file without `enabled` included (it may come from a shared object). Fails
- * closed: a wrong `false` would give a tenancy app tables without the tenant column. Pure.
+ * it holds exactly one `enabled: true` or `enabled: false` with a plain key (bare, `'enabled'`
+ * or `"enabled"`, so the JSON the create-strutvane installer writes is read too) and nothing that
+ * could set it another way (a spread, a computed or template-literal key, a shorthand property);
+ * `computed` for anything else, a file without `enabled` included (it may come from a shared
+ * object). Fails closed: a wrong `false` would give a tenancy app tables without the tenant
+ * column. Pure.
  *
  * @example
  * tenancyEnabledIn("export default defineConfig(() => ({ enabled: true }))") // true
+ * tenancyEnabledIn('export default {\n  "enabled": true,\n  "column": "tenant_id"\n}') // true
  * tenancyEnabledIn("({ enabled: env.boolean('TENANCY') })") // 'computed'
  */
 export function tenancyEnabledIn(code: string): boolean | 'computed' {
-  // A spread can set enabled from elsewhere; a quoted or computed key is enabled in disguise.
-  if (code.includes('...') || /['"`]enabled['"`]|\[\s*['"`]?enabled/.test(code)) return 'computed'
-  const values = [...code.matchAll(/(?<![\w$.])enabled\s*:\s*([^,}\n]*)/g)].map((match) =>
-    (match[1] ?? '').trim().replace(/ as const$/, ''),
+  // A spread can set enabled from elsewhere; a computed (`[...]`) or template-literal key is
+  // enabled in disguise.
+  if (code.includes('...') || /`enabled`|\[\s*['"`]?enabled/.test(code)) return 'computed'
+  const values = [...code.matchAll(ENABLED_VALUE)].map((match) =>
+    (match[2] ?? '').trim().replace(/ as const$/, ''),
   )
   // A shorthand property (`{ enabled }`, `{ column, enabled, }`) reads a variable.
   if (/[{,]\s*enabled\s*[,}]/.test(code) || values.length !== 1) return 'computed'

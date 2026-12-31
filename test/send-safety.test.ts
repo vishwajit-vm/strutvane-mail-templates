@@ -11,6 +11,7 @@ import { compileParts, MAX_MARKUP_BYTES, renderCompiled } from '../src/compose.t
 import { defineMailTemplate } from '../src/definition.ts'
 import { MailTemplatesError } from '../src/errors.ts'
 import { sanitizeHtml } from '../src/html/sanitize.ts'
+import * as publicApi from '../src/index.ts'
 import { checkTest } from '../src/input.ts'
 import { TemplatedMailable } from '../src/mailable.ts'
 import { recipientKey } from '../src/rate-limit.ts'
@@ -364,6 +365,13 @@ describe('class names and lengths a mail client could misuse', () => {
     expect(PREVIEW_SANDBOX).toMatchObject({ frame: 'iframe', sandbox: '', required: true })
     expect(PREVIEW_SANDBOX.csp).toContain("default-src 'none'")
     expect(PREVIEW_SANDBOX.csp).not.toContain('script-src')
+  })
+
+  it('exports PREVIEW_SANDBOX from the package entry as the one frozen definition (#9)', () => {
+    // The same object, not a copy: a UI importing the entry gets exactly the contract the
+    // package defines, and nobody can loosen it for other importers.
+    expect(publicApi.PREVIEW_SANDBOX).toBe(PREVIEW_SANDBOX)
+    expect(Object.isFrozen(publicApi.PREVIEW_SANDBOX)).toBe(true)
   })
 })
 

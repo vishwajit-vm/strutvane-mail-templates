@@ -38,6 +38,23 @@ export function json(status: number, value: unknown): Response {
   })
 }
 
+/** Where problem `type` URIs live: the framework's default base (RFC-0003, `toProblem`). */
+const PROBLEM_TYPE_BASE = 'https://strutvane.dev/errors/'
+
+/**
+ * The problem `type` for a code, spelled the way the framework's `toProblem` spells it (the code
+ * lowercased with `_` → `-`, under {@link PROBLEM_TYPE_BASE}), so a client that branches on
+ * `type` sees one scheme for framework and add-on errors (acceptance A-03). Kept here rather than
+ * calling `toProblem` because these answers are rendered from the package's own catalog; a test
+ * checks every code against `toProblem` so the two can't drift.
+ *
+ * @example
+ * problemType('mail_templates_not_found') // 'https://strutvane.dev/errors/mail-templates-not-found'
+ */
+export function problemType(code: MailTemplatesErrorCode): string {
+  return `${PROBLEM_TYPE_BASE}${code.replaceAll('_', '-')}`
+}
+
 /**
  * An RFC 9457 problem for a code: title and hint from the catalog, in the request's locale.
  *
@@ -47,7 +64,7 @@ export function json(status: number, value: unknown): Response {
 export function problem(code: MailTemplatesErrorCode, t: Translate = englishText): Response {
   const known = PROBLEMS[code]
   return json(known.status, {
-    type: 'about:blank',
+    type: problemType(code),
     title: t(problemKey(code, 'title')),
     status: known.status,
     code,
@@ -72,7 +89,7 @@ export function problemFrom(error: MailTemplatesError, t: Translate = englishTex
     fieldErrors[item.field] = list
   }
   return json(error.status, {
-    type: 'about:blank',
+    type: problemType(error.code),
     title: t(problemKey(error.code, 'title')),
     status: error.status,
     code: error.code,

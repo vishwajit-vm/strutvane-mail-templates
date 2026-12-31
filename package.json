@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/mail-templates",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Editable, per-tenant transactional mail templates for Strutvane apps, like spatie/laravel-database-mail-templates: code defaults per mailable, per-team overrides per locale, versions with publish and rollback, a logic-less template language, an allowlist HTML sanitiser, preview and send-test.",
   "keywords": [
     "strutvane",

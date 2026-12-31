@@ -31,6 +31,7 @@ export {
   type MailTemplateSubject,
 } from './policy.ts'
 export { MailTemplateRegistry } from './registry.ts'
+export { PREVIEW_SANDBOX } from './screens.ts'
 export type {
   HistoryDetail,
   HistoryEntry,
