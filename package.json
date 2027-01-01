@@ -76,7 +76,7 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "peerDependencies": {
-    "@strutvane/framework": "^0.5.8 || ^0.6.0"
+    "@strutvane/framework": "^0.5.8 || ^0.6.0 || ^0.7.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
@@ -104,8 +104,8 @@
     ],
     "kind": "package",
     "docs": "https://github.com/vishwajit-vm/strutvane-mail-templates#readme",
-    "framework": "^0.5.8 || ^0.6.0",
-    "compat": "^0.5.8 || ^0.6.0",
+    "framework": "^0.5.8 || ^0.6.0 || ^0.7.0",
+    "compat": "^0.5.8 || ^0.6.0 || ^0.7.0",
     "installer": "./dist/installer.mjs",
     "installs": {
       "config": [
