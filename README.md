@@ -13,7 +13,7 @@
 | Package | `@strutvane/mail-templates` |
 | Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0` (peer) |
 | Databases | PostgreSQL, SQLite. **MySQL and MariaDB are not supported in 0.1** (not tested in CI; see [Databases](#databases)) |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## What you get
 
@@ -125,6 +125,12 @@ npm ci
 npm run ci      # Biome, tsc, Vitest with coverage (SQLite and PGlite in process, no Docker), tsdown
 ```
 
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
+
 ## License
 
-MIT. See [LICENSE](LICENSE) and [TRADEMARKS.md](TRADEMARKS.md).
+[MIT](LICENSE) © Vishwajit Mall. See also [TRADEMARKS.md](TRADEMARKS.md).
