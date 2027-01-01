@@ -1,5 +1,11 @@
 # @strutvane/mail-templates
 
+## 0.1.3
+
+### Patch Changes
+
+- 769968e: Accepts @strutvane/framework 0.7: the peer range and `strutvane.compat` become `^0.5.8 || ^0.6.0 || ^0.7.0`, so the package installs next to framework 0.7.0 and the 0.7 CLI loads it. The lower bound is unchanged.
+
 ## 0.1.2
 
 ### Patch Changes
