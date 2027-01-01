@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Editable, per-tenant transactional mail templates for Strutvane apps (spatie/laravel-database-mail-templates): templates declared in code with typed variables and per-locale defaults, per-team overrides with immutable versions, publish and rollback, a logic-less template language, an allowlist HTML sanitiser, preview and send-test, a policy-checked JSON API under `/api/_mail-templates`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.8`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0036 (`docs/rfcs/0036-mail-templates.md`), accepted in hub#89 (decision #172) with nine package follow-ups (RFC §17), done on this branch.
+Editable, per-tenant transactional mail templates for Strutvane apps (spatie/laravel-database-mail-templates): templates declared in code with typed variables and per-locale defaults, per-team overrides with immutable versions, publish and rollback, a logic-less template language, an allowlist HTML sanitiser, preview and send-test, a policy-checked JSON API under `/api/_mail-templates`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.8`; dev pinned to 0.8.0) through its public subpaths, never on another add-on. Design: hub RFC-0036 (`docs/rfcs/0036-mail-templates.md`), accepted in hub#89 (decision #172) with nine package follow-ups (RFC §17), done on this branch.
 
 ## Status
 

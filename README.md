@@ -11,7 +11,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/mail-templates` |
-| Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0 || ^0.7.0` (peer) |
+| Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0 || ^0.7.0 || ^0.8.0` (peer) |
 | Databases | PostgreSQL, SQLite. **MySQL and MariaDB are not supported in 0.1** (not tested in CI; see [Databases](#databases)) |
 | License | MIT © Vishwajit Mall |
 
